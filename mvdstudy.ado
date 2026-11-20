@@ -1,7 +1,7 @@
 //----------------------------------------------------------------------------//
-*! mvdstudy  version 1.5.0  26aug2026
-*! v1.5.0: mvcrr generalized (any design; covariance-inclusive panel); the
-*!  Mata library gains fix() augmentation weights.  Requires Stata 19.  History: CHANGELOG.md.
+*! mvdstudy  version 1.5.2  20nov2026
+*! v1.5.2: fix() validation and token-set matching, facetnum() by facet name,
+*!  bootstrap with fix(), state restored on error.  Requires Stata 19.  History: CHANGELOG.md.
 //----------------------------------------------------------------------------//
 
 program mvdstudy, rclass
@@ -10,7 +10,7 @@ program mvdstudy, rclass
 	        [FACETnum(numlist integer >=1) CURRent COMPositeweights(string) ///
 	         Bootstrap CI_level(real 95) FIX(string)]
 
-	tempname _nv
+	tempname _nv _bB
 
 	//---//
 	// Validate that mvgstudy results exist
@@ -72,8 +72,16 @@ program mvdstudy, rclass
 		forvalues fk = 1/`n_fixed' {
 			local _fn : word `=2*`fk'-1' of `fix'
 			local _fv : word `=2*`fk'' of `fix'
+			if `:list _fn in fixed_names' {
+				di as error "mvdstudy: facet '`_fn'' given more than once in fix()"
+				exit 198
+			}
 			capture confirm integer number `_fv'
-			if _rc | `_fv' <= 0 {
+			if _rc {
+				di as error "mvdstudy: fix() values must be positive integers (got '`_fv'' for facet '`_fn'')"
+				exit 198
+			}
+			if `_fv' <= 0 {
 				di as error "mvdstudy: fix() values must be positive integers (got '`_fv'' for facet '`_fn'')"
 				exit 198
 			}
@@ -81,64 +89,73 @@ program mvdstudy, rclass
 			matrix `_fixed_ns'[1, `fk'] = `_fv'
 		}
 		local fixed_names = strtrim("`fixed_names'")
+		// Validation inside apply_fixed_facets exits before c is mutated
 		mata c.apply_fixed_facets("`object'", tokens("`fixed_names'"), st_matrix("`_fixed_ns'"))
 	}
 
 	//---//
-	// Build projectionnum vector and observe_only flag
-	//---//
-	if ("`current'" != "") {
-		// Single-point at observed G-study sample sizes
-		tempname _fnum
-		matrix `_fnum' = J(1, 1, 0)   // dummy; init_dstudyinputs ignores when observe_only=1
-		if ("`compositeweights'" == "") {
-			mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 1)
-		}
-		else {
-			mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 1, ///
-			                         st_matrix("`compositeweights'"))
-		}
-	}
-	else {
-		// Sweep mode: convert numlist to a Stata matrix row vector
-		local nfnum : word count `facetnum'
-		tempname _fnum
-		matrix `_fnum' = J(1, `nfnum', .)
-		forvalues fk = 1/`nfnum' {
-			matrix `_fnum'[1, `fk'] = `:word `fk' of `facetnum''
-		}
-		if ("`compositeweights'" == "") {
-			mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 0)
-		}
-		else {
-			mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 0, ///
-			                         st_matrix("`compositeweights'"))
-		}
-	}
-
-	//---//
-	// D-study routine
-	// c persists across calls so mvdstudy can be called multiple times
-	// (e.g., relative then absolute) without re-running mvgstudy.
+	// Everything after apply_fixed_facets runs in a protected block so the
+	// fixed-facet state is restored on error (v1.5.2: init_dstudyinputs
+	// included).  c persists across calls so mvdstudy can be called multiple
+	// times (e.g., relative then absolute) without re-running mvgstudy.
 	// Run "mata drop c" manually after all d-studies are complete.
-	// Wrap body in capture so fixed-facet state is restored on error.
 	//---//
 	capture noisily {
+		//---//
+		// Build projectionnum vector and observe_only flag
+		//---//
+		if ("`current'" != "") {
+			// Single-point at observed G-study sample sizes
+			tempname _fnum
+			matrix `_fnum' = J(1, 1, 0)   // dummy; init_dstudyinputs ignores when observe_only=1
+			if ("`compositeweights'" == "") {
+				mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 1)
+			}
+			else {
+				mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 1, ///
+				                         st_matrix("`compositeweights'"))
+			}
+		}
+		else {
+			// Sweep mode: convert numlist to a Stata matrix row vector
+			local nfnum : word count `facetnum'
+			tempname _fnum
+			matrix `_fnum' = J(1, `nfnum', .)
+			forvalues fk = 1/`nfnum' {
+				matrix `_fnum'[1, `fk'] = `:word `fk' of `facetnum''
+			}
+			if ("`compositeweights'" == "") {
+				mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 0)
+			}
+			else {
+				mata c.init_dstudyinputs("`object'", `etype', st_matrix("`_fnum'"), 0, ///
+				                         st_matrix("`compositeweights'"))
+			}
+		}
+
+		//---//
+		// D-study routine
+		//---//
 		mata c.mvdstudy_main_routine()
-		mata c.export_projections()
+		// v1.5.2 (S35): projections go to tempnames (prefix + index), so user
+		// matrices named like an outcome or "composite" are not overwritten
+		tempname _dsp
+		mata c.export_projections("`_dsp'")
 
 		//---//
 		// Results
 		//---//
+		local _dsj 0
 		foreach v of local vars {
+			local ++_dsj
 			local names
 			foreach x of local colnames {
 				local name "`x'"
 				local names `" `names' "`name'" "'
 			}
-			mat colnames `v' = `names'
-			matlist `v' , names(c) title("`v'")
-			return matrix `v' = `v'
+			mat colnames `_dsp'`_dsj' = `names'
+			matlist `_dsp'`_dsj' , names(c) title("`v'")
+			return matrix `v' = `_dsp'`_dsj'
 		}
 	}
 	local _body_rc = _rc
@@ -158,15 +175,15 @@ program mvdstudy, rclass
 				di as error "mvdstudy: ci_level must be between 1 and 99"
 				exit 198
 			}
-			mata: st_numscalar("_boot_B_ds", c.boot_B)
-			if (missing(scalar(_boot_B_ds)) | scalar(_boot_B_ds) <= 0) {
+			mata: st_numscalar("`_bB'", c.boot_B)
+			if (missing(scalar(`_bB')) | scalar(`_bB') <= 0) {
 				di as error "mvdstudy: bootstrap requires mvgstudy to have been run with the bootstrap option first"
 				exit 198
 			}
 			if ("`errortype'" == "relative") local coeff_name "erho2"
 			else local coeff_name "phi"
 			local ci_alpha_ds = (100 - `ci_level') / 100
-			di as text _newline "Running D-study bootstrap (`ci_level'% BCa CIs, B=`=scalar(_boot_B_ds)')..."
+			di as text _newline "Running D-study bootstrap (`ci_level'% BCa CIs, B=`=scalar(`_bB')')..."
 			mata c.run_dstudy_bootstrap(`ci_alpha_ds')
 			di as text "D-study bootstrap complete."
 			local _dbidx 0

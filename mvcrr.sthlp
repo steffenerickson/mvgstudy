@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.1  27aug2026}{...}
+{* *! version 1.5.2  20nov2026}{...}
 {viewerjumpto "Syntax" "mvcrr##syntax"}{...}
 {viewerjumpto "Description" "mvcrr##description"}{...}
 {viewerjumpto "Options" "mvcrr##options"}{...}
@@ -134,7 +134,9 @@ Abar; treat a low intercept as a companion requirement whenever absolute
 prevalence, rather than relative standing, is the reported quantity.
 
 {pstd}
-Negative variance-component estimates are truncated at zero (with a note).
+Negative variance-component estimates are truncated at zero (with a note);
+values within 1e-12 times the largest variance of zero are rounding noise and
+are neither truncated nor counted.
 On the zero-covariance path only the diagonal is truncated; on the
 orthogonal path the whole row and column of a truncated component are
 zeroed and the matrix is repaired to positive semidefinite by eigenvalue
@@ -162,14 +164,16 @@ It must be a facet of the design {it:and} appear as a main effect in the
 non-object facet as alternating facet names and positive integers, e.g.,
 {cmd:nfacet(l 4)} or {cmd:nfacet(l 4 r 2)}.  Every random non-object facet
 (after {opt fix()}) must receive a size; a facet named in {opt fix()} may not
-also appear here.  Exactly one of {opt nfacet()} and {opt current} is
+also appear here; a facet named twice or a size that is not a positive
+integer exits with error 198.  Exactly one of {opt nfacet()} and {opt current} is
 required (unless every non-object facet is fixed, in which case neither is
 needed).
 
 {phang}
-{opt current} uses the observed G-study facet sizes (for unbalanced designs,
-the number of observed levels, as {helpb mvdstudy} does) as the D-study
-sizes.  May not be combined with {opt nfacet()}.
+{opt current} uses the observed G-study facet sizes (the number of observed
+levels; for a nested facet the largest number of levels within any parent
+combination, however the nested levels are numbered, as {helpb mvdstudy}
+does) as the D-study sizes.  May not be combined with {opt nfacet()}.
 
 {phang}
 {opt nl(#)} is retained as a deprecated synonym for {cmd:nfacet(}{it:facet}
@@ -184,8 +188,11 @@ sizes, applying the mixed-design augmentation of Brennan (2001, Ch. 4)
 before anything is computed: the components of every effect containing a
 fixed facet are added, divided by the fixed sizes, to the effect with those
 facets removed, and the fixed facets leave the design.  Identical to the
-{opt fix()} option of {helpb mvdstudy}; the original design is restored
-before {cmd:mvcrr} exits, also on error.  See
+{opt fix()} option of {helpb mvdstudy} (targets are matched by facet set, so
+the typed order {cmd:p#l} or {cmd:l#p} does not matter); the original design
+is restored before {cmd:mvcrr} exits, also on error.  Exits with error 198 if
+a facet is not a facet of the design, is the object, is named twice, or its
+size is not a positive integer.  See
 {help mvcrr##fixrole:fix() and the penalty}.  Not available in
 single-replication mode.
 
@@ -224,9 +231,12 @@ by d(eps), the product of the D-study sizes of all random non-object facets
 {phang}
 {opt n0var(varname)}, {opt n1var(varname)} ({it:single-replication mode only;}
 {it:required there}) name the per-object counts of gold-negative and
-gold-positive utterances, read from the dataset in memory (which must still
-hold the estimation sample).  They drive the sampling-error disattenuation of
-the object-level components.
+gold-positive utterances.  They are read from exactly the observations
+{cmd:mvgstudy} used (after {it:if}/{it:in} and the exclusion of missing
+outcomes), so the data in memory must be unchanged since {cmd:mvgstudy}: same
+observations in the same order with the same outcome and facet values;
+otherwise {cmd:mvcrr} exits with error 459.  They drive the sampling-error
+disattenuation of the object-level components.
 
 {phang}
 {opt rho_lp(#)} ({it:single-replication mode only}) sets the
@@ -599,7 +609,7 @@ for syntax — requires your own one-row-per-object data with count variables):{
 {synopt:{cmd:r(erho2_dcfp)}}same as {cmd:r(erho2)} (single-replication mode; replaces {cmd:r(erho2_dcfpl)}){p_end}
 {synopt:{cmd:r(mupi)}}mean prevalence{p_end}
 {synopt:{cmd:r(sigmae)}}resolved sigma2_eps{p_end}
-{synopt:{cmd:r(d_eps)}}divisor applied to sigma2_eps{p_end}
+{synopt:{cmd:r(d_eps)}}divisor applied to sigma2_eps: the exact product of the D-study sizes of the random non-object facets (n_L in single-replication mode){p_end}
 {synopt:{cmd:r(nl)}}n_L (single-replication mode, or when {opt nl()} was given){p_end}
 {synopt:{cmd:r(rho_lp)}}(single-replication mode) rho_lp used{p_end}
 {synopt:{cmd:r(n_obj)}}number of objects of measurement{p_end}
@@ -614,14 +624,15 @@ for syntax — requires your own one-row-per-object data with count variables):{
 
 {p2col 5 22 26 2: Macros}{p_end}
 {synopt:{cmd:r(object)}}object of measurement{p_end}
-{synopt:{cmd:r(nfacet)}}resolved D-study sizes, as {it:facet # ...}{p_end}
+{synopt:{cmd:r(nfacet)}}resolved D-study sizes, as {it:facet # ...}; in single-replication mode the literal {cmd:lessons} {it:#}{p_end}
 {synopt:{cmd:r(fix)}}the {opt fix()} specification, if any{p_end}
 {synopt:{cmd:r(avar)}, {cmd:r(jvar)}, {cmd:r(pvar)}}variables used as A, J, prevalence{p_end}
 
 {p2col 5 22 26 2: Matrices}{p_end}
 {synopt:{cmd:r(components)}}effects x 3 variance components as used on the
 zero-covariance path (post-truncation); rows are the effects that enter
-(object first), columns A, J, prevalence{p_end}
+(object first), columns A, J, prevalence; in single-replication mode two rows,
+{it:obj} and the synthesized lesson row {cmd:L_}{it:obj}{p_end}
 {synopt:{cmd:r(covcomps)}}effects x 6 components as used on the covariance-inclusive
 path (post-truncation, PSD-repaired): var_A, var_J, var_pi, cov_AJ, cov_Api,
 cov_Jpi{p_end}

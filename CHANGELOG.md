@@ -1,5 +1,130 @@
 # Changelog
 
+## 1.5.2 — 2026-11-20
+
+Bug-fix release (issues found while porting the package to Python;
+`STATA_FIXES.md` S1-S36).  Results change only where an item below says so.
+
+### Estimation
+- **S1** Unbalanced designs: the CP-terms estimator is now invariant to
+  adding a constant to the outcomes. Each CP term is centred at the unweighted
+  mean of its own cell means, CP*(b) = sum_b (ybar_b - u)(ybar_b - u)', and the
+  coefficients are re-derived for the centred terms (m x m system, no
+  grand-mean equation):
+  K*[b,a] = sum (n_ba/n_b)^2 - (1/n_b) sum_a (sum_b n_ba/n_b)^2.
+  Brennan's (2001, Sec. 11.1.3) uncentred CP terms are unbiased but their
+  sampling variance grows with the square of the outcome mean (D1 example:
+  sigma2(p) 1.006 at the data's origin, -1.707 after adding 100). The centred
+  form is exactly invariant and unbiased, and at least as precise as the
+  uncentred one at its best case. **Unbalanced estimates change**, slightly at
+  mean-zero data (largest changes 0.005-0.037 on the D1-D8 test designs, e.g.
+  D1 sigma2(p) 1.006 -> 1.015) and substantially when outcomes have a large
+  mean. Balanced results are unchanged (the two forms coincide), and the
+  rank-deficient fallback is triggered in the same cases. New public test hook
+  `c.force_cp_solve()`.
+- **S2** An effect with df <= 0 (possible on the rank-deficient harmonic-mean
+  fallback, where df comes from observed cell counts, and for a facet with one
+  level) is not estimable: its component, and that of every effect contained in
+  it, is set to missing with a note. Up to 1.5.1 the SSCP was divided by the
+  non-positive df (sign-flipped or missing components).
+- **S3** Nested facets are renumbered within each combination of their parent
+  facets, and their level count is the maximum number of children per parent.
+  Globally unique child IDs now give the same results as IDs that restart within
+  each parent (before, a balanced nested design with unique IDs went through the
+  CP path and `current` D-study sizes were total counts).
+
+### Input handling
+- **S4** Rows with a missing outcome are excluded before facet levels, the
+  balance check and the codes are determined (balanced designs included); a
+  note gives the number excluded.
+- **S5** Missing facet values in the estimation sample exit with r(416).
+- **S6** String facet variables exit with r(109) (they gave all-missing
+  components).  Facet names must now match a variable exactly.
+- **S7** Repeated combinations of the facet variables (replicates within a
+  cell) exit with r(459).
+- **S8** `=` is accepted with or without spaces (`x2=p` dropped tokens).
+  Duplicate effects (same facet set), a longest term lacking a facet, a facet
+  repeated in a term and malformed terms (`i||p`, `p#`, `i|`) exit with r(198).
+- **S9** The Mata class initializes `quiet_`, so the unbalanced-design note
+  (now with the count of empty cells), the excluded-rows note and the
+  rank-deficient warning are printed; they never were.
+
+### mvdstudy
+- **S10** `bootstrap` with `fix()`: the fixed-facet augmentation is applied to
+  every bootstrap and jackknife replicate (replicates were read in the original
+  effect numbering against the reduced design).
+- **S11** `facetnum()` sizes are matched to facets by name in the sweep (they
+  were matched by position, which shifted sizes when a facet appears in no
+  error effect).
+- **S12** The object facet is removed from error effects as a whole token (a
+  facet whose name contains the object name, e.g. `pr` with object `p`, was
+  corrupted).
+- **S13** `fix()` targets are matched by facet set (typed order `p#i` vs `i#p`
+  silently discarded components); a facet repeated in `fix()` and a
+  non-numeric value exit with r(198) (also in `mvcrr`, also for `nfacet()`).
+- **S14** The fixed-facet state is restored when `facetnum()` validation fails.
+- **S15** The `facetnum()` length error states the number given and expected.
+
+### mvcrr
+- **S16** d(eps) is the exact product of the D-study sizes, and `r(d_eps)` is
+  returned without rounding through `%9.0g`.
+- **S26** `pwmeans` with `fix()`: person-weighted means are grouped by the
+  object's column of the data (the column was looked up in the reduced facet
+  list, so a fixed facet sorting before the object shifted it).
+- **S33** Truncation of negative variances in the CRR core ignores values
+  within 1e-12 x the largest variance of zero (rounding noise), as S31 does
+  for D-study replicates.
+- **S27** Single-replication mode reads `n0var()`/`n1var()` from exactly the
+  observations `mvgstudy` used (after `if`/`in` and missing-outcome
+  exclusion); `mvcrr` exits with r(459) if the data in memory changed since
+  `mvgstudy` (data signature and estimation-row values).  Before, all
+  observations were read, guarded only by `_N`.
+
+### Bootstrap
+- **S23** With a nested bootunit the BCa jackknife leaves out one parent
+  combination at a time (the groups within which children are resampled); it
+  left out levels of the alphabetically first parent.  Unchanged for a single
+  parent (e.g. `i|p`).
+- **S24** Facet-level counts of every bootstrap/jackknife replicate are taken
+  from the replicate's own rows (balance detection and df of replicates).
+- **S25** BCa z0 counts replicates equal to the point estimate (within 1e-12
+  relative) as one half.
+- **S28** Summaries no longer crash when a replicate value is missing
+  (`select(x, !missing(x))` selected nothing); a note reports when fewer than
+  all bootstrap/jackknife replicates are usable.
+- **S29** A balanced replicate of an unbalanced design is kept (it was
+  discarded as "rank-deficient" because `cp_solved` is 0 on the balanced path).
+- **S30** A facet that is only crossed inside a nested term (`p` in `p#i|h`) is
+  no longer treated as nested: the default bootstrap of `p h i|h p#h p#i|h`
+  resampled persons within h and destroyed the p component.
+- **S31** D-study replicate truncation ignores components within 1e-12 x the
+  replicate's largest component of zero (rounding noise).
+- **S34** With several bootunit facets (e.g. `bootunit(p i)`) the BCa
+  jackknife deletes one level of each bootunit facet in turn (n_p + n_i
+  units), and the acceleration centres the jackknife values within each facet;
+  only the first facet was jackknifed.
+- **S32** When the BCa adjustment is unstable (1 - a(z0 + z) <= 0) the
+  percentile interval is reported for that quantity, with a note (bounds could
+  come out reversed); `bca_ci()` is now a public method.
+
+### Housekeeping
+- **S17** Removed three declared-but-undefined Mata methods.
+- **S18** No leaked Stata scalars (`_min_diag_*`, `_boot_B_ds`) or Mata `loc`.
+- **S19** `r(emcp_table_<i>)` (effect index) when `emcp_table_<effect>` would
+  exceed 32 characters.
+- **S20** CP-terms K coefficients no longer assume alphabetical facet order (no
+  numeric change).
+- **S21** Help files updated (stored results `r(cp_solved)`, `r(varlist)`,
+  `r(effects)`, `r(dboot_composite)`; D-study columns; `facetnum()` order;
+  abbreviations; data requirements and new error codes).
+- **S22** Version 1.5.2 on all banners.
+- **S35** Results are built in temporary matrices: `mvgstudy`/`mvdstudy` no
+  longer overwrite user matrices named `emcp#`, like an outcome, or
+  `composite` (r() names unchanged).
+- **S36** `gen_mvcrrexampledata_plr.do` pins the RNG type and sort seed and
+  is reproducible in any session; the shipped `mvcrrexampledata_plr.dta` is
+  regenerated from it (values differ from 1.5.1's copy, same design).
+
 ## 1.5.1 — 2026-08-27
 
 ### Breaking

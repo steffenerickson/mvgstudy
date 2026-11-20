@@ -65,7 +65,7 @@ See the [package page](https://steffenerickson.github.io/software/mvgstudy/) for
 @software{erickson2026mvgstudy,
   author  = {Erickson, Steffen},
   title   = {mvgstudy: Stata commands for multivariate generalizability and decision studies},
-  version = {1.5.0},
+  version = {1.5.2},
   year    = {2026},
   url     = {https://github.com/steffenerickson/mvgstudy}
 }

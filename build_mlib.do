@@ -9,4 +9,4 @@ do mvgstudy.mata                       // compiles class + free functions into m
 mata: mata mlib create lmvgstudy, dir(.) replace
 mata: mata mlib add lmvgstudy *()      // everything in memory = exactly the file's contents
 mata: mata mlib index
-mata: mata describe using lmvgstudy    // expect: class mvgstudy() + 6 free functions
+mata: mata describe using lmvgstudy    // expect: class mvgstudy() + 9 free functions

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.0  26aug2026}{...}
+{* *! version 1.5.2  20nov2026}{...}
 {viewerdialog mvdstudy "dialog _mvdstudy"}{...}
 {viewerjumpto "Syntax" "mvdstudy##syntax"}{...}
 {viewerjumpto "Description" "mvdstudy##description"}{...}
@@ -21,7 +21,7 @@
 {cmd:mvdstudy} {cmd:,}
 {opt o:bject}{cmd:(}{it:name}{cmd:)}
 {opt e:rrortype}{cmd:(}{it:string}{cmd:)}
-{cmd:(} {opt facet:num}{cmd:(}{it:numlist}{cmd:)} {cmd:|} {opt cur:rent} {cmd:)}
+{cmd:(} {opt facet:num}{cmd:(}{it:numlist}{cmd:)} {cmd:|} {opt curr:ent} {cmd:)}
 [{it:options}]
 
 {synoptset 26 tabbed}{...}
@@ -31,12 +31,12 @@
 {synopt:{opt o:bject(name)}}object of measurement (required){p_end}
 {synopt:{opt e:rrortype(string)}}{cmd:relative} or {cmd:absolute} error model (required){p_end}
 {synopt:{opt facet:num(numlist)}}number of levels per non-object facet for the D-study sweep{p_end}
-{synopt:{opt cur:rent}}use the observed G-study sample sizes (single-point D-study){p_end}
+{synopt:{opt curr:ent}}use the observed G-study sample sizes (single-point D-study){p_end}
 {synopt:{opt comp:ositeweights(matname)}}column vector of weights for composite score reliability{p_end}
 {synopt:{opt fix(facetname n ...)}}treat one or more non-object facets as fixed at {it:n} levels{p_end}
 {syntab:Bootstrap}
-{synopt:{opt boot:strap}}propagate G-study bootstrap distribution through D-study{p_end}
-{synopt:{opt ci_level(#)}}confidence level as a percentage; default is {cmd:ci_level(95)}{p_end}
+{synopt:{opt b:ootstrap}}propagate G-study bootstrap distribution through D-study{p_end}
+{synopt:{opt ci:_level(#)}}confidence level as a percentage; default is {cmd:ci_level(95)}{p_end}
 {synoptline}
 
 {p 8 10 2}
@@ -58,7 +58,7 @@
 {phang2}
 {bf:Sweep mode} ({opt facetnum()}): projects reliability over a range of facet-level counts specified by the user. Returns one row per combination of facet counts.{p_end}
 
-{pstd}{bf:Note on unbalanced nested designs.} In a nested design where the number of nested levels varies (e.g., a different number of items per task), {opt current} mode uses {it:max(levels per nesting group)} for the nested facet — the value returned by {cmd:levelsof} after the within-group renorming in {cmd:init_inputs_direct}. For example, with tasks containing 4, 5, and 7 items, {opt current} reports Eρ² as if every task had 7 items. Users wanting reliability at the {it:mean} observed number of items should switch to {opt facetnum()} sweep mode and pass the mean explicitly.{p_end}
+{pstd}{bf:Note on unbalanced nested designs.} In a nested design where the number of nested levels varies (e.g., a different number of items per task), {opt current} mode uses {it:max(levels per nesting group)} for the nested facet, whether the nested levels are numbered within each parent or uniquely across parents (see {help mvgstudy##description:mvgstudy}). For example, with tasks containing 4, 5, and 7 items, {opt current} reports Eρ² as if every task had 7 items. Users wanting reliability at the {it:mean} observed number of items should switch to {opt facetnum()} sweep mode and pass the mean explicitly.{p_end}
 
 {pstd}{cmd:mvdstudy} requires the internal Mata object {cmd:c} created by {cmd:mvgstudy}. It persists across calls, so multiple D-studies (e.g., relative then absolute, or several sweep ranges) can be run without repeating the G-study. After all D-studies are complete, release the object with:{p_end}
 
@@ -83,10 +83,10 @@ Absolute errors (all non-object variances) yield the phi coefficient Φ.
 See Brennan (2001, Ch. 3) for a full discussion.
 
 {phang}
-{opt facet:num(numlist)} specifies the D-study sample sizes for each non-object facet, in the order they appear in the {cmd:mvgstudy} equation. Each value {it:n} generates projected reliability at n_1 = 1, 2, ..., {it:n} levels for that facet. For a design with two non-object facets, provide two values. Mutually exclusive with {opt current}.
+{opt facet:num(numlist)} specifies the D-study sample sizes for each non-object facet, in sorted (alphabetical) facet order, excluding the object of measurement and any facet named in {opt fix()}; a single value applies to every such facet. Each value {it:n} generates projected reliability at n_1 = 1, 2, ..., {it:n} levels for that facet. For a design with two non-object facets, provide two values; any other count exits with error code 198. Sizes are matched to facets by name, and only facets that appear in an error effect produce a column of the result. Mutually exclusive with {opt current}.
 
 {phang}
-{opt cur:rent} uses the observed G-study sample sizes as the single D-study design point. Produces one row of output per outcome variable. Mutually exclusive with {opt facetnum()}.
+{opt curr:ent} uses the observed G-study sample sizes as the single D-study design point. Produces one row of output per outcome variable. Mutually exclusive with {opt facetnum()}.
 
 {phang}
 {opt comp:ositeweights(matname)} specifies the name of a k×1 Stata matrix of weights for computing composite score reliability across outcome variables. If omitted in a multivariate design, reliability is computed separately for each outcome variable. Not applicable for univariate designs.
@@ -101,7 +101,10 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 {opt facetnum()} then sweeps only the remaining non-fixed, non-object facets. After the D-study completes, the original design is restored so that subsequent {cmd:mvdstudy} calls are unaffected.
 
 {pmore}
-{it:Validation:} exits with error code 198 if any named facet is not present in the design, or if the named facet is the object of measurement.
+{it:Validation:} exits with error code 198 if a named facet is not a main (single-facet) effect of the design, is the object of measurement, or is named more than once, or if a value is not a positive integer.
+
+{pmore}
+The target of an absorbed effect is matched by its set of facets, so the order in which facets were typed in the {cmd:mvgstudy} termlist ({cmd:p#i} or {cmd:i#p}) does not matter. An effect that contains a fixed facet and uses nesting ({cmd:|}) is removed from the design without augmentation, with a note.
 
 {dlgtab:Bootstrap}
 
@@ -109,7 +112,7 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 {opt bootstrap} propagates the G-study bootstrap distribution (stored by {cmd:mvgstudy, bootstrap}) through the D-study equations to produce bootstrap standard errors and BCa confidence intervals for all D-study quantities (error variance, true-score variance, and the reliability coefficient). Requires that {cmd:mvgstudy} was previously called with the {cmd:bootstrap} option; otherwise exits with error code 198.
 
 {phang}
-{opt ci_level(#)} specifies the confidence level for BCa intervals, as a percentage. The default is {cmd:ci_level(95)}. This is independent of the {cmd:ci_level()} specified on {cmd:mvgstudy} — D-study and G-study CIs can differ.
+{opt ci_level(#)} specifies the confidence level for BCa intervals, as a percentage strictly between 0 and 100 (non-integer values are allowed); otherwise exits with error code 198. The default is {cmd:ci_level(95)}. This is independent of the {cmd:ci_level()} specified on {cmd:mvgstudy} — D-study and G-study CIs can differ.
 
 
 {marker bootstrap}{...}
@@ -124,13 +127,13 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 {p 8 10 2}
 3. {bf:erho2} (relative) or {bf:phi} (absolute) — reliability coefficient{p_end}
 
-{pstd}The BCa acceleration is estimated from the jackknife samples stored during the G-study bootstrap. No additional resampling is performed at the D-study stage.{p_end}
+{pstd}The BCa acceleration is estimated from the jackknife samples stored during the G-study bootstrap. No additional resampling is performed at the D-study stage. With {opt fix()}, the fixed-facet augmentation is applied to the components of every bootstrap and jackknife replicate exactly as to the point estimate.{p_end}
 
-{pstd}{bf:Truncation of negative components.} Inside each bootstrap and jackknife replicate, negative variance components (error or object-of-measurement) are truncated at zero before the D-study ratios are formed, so replicate reliability coefficients stay within [0, 1]. Point estimates are never truncated. When any truncation occurs, a note reports the total number of truncated components across replicates. A large count relative to the number of replicates signals a weakly identified design; check the nesting direction of the termlist ({cmd:a|b} means {it:a} nested within {it:b}) and see the jackknife-size warning in {help mvgstudy##bootstrap:mvgstudy}.{p_end}
+{pstd}{bf:Truncation of negative components.} Inside each bootstrap and jackknife replicate, negative variance components (error or object-of-measurement) below -1e-12 times the largest absolute component of the replicate are truncated at zero before the D-study ratios are formed (smaller negative values are rounding noise and are neither truncated nor counted), so replicate reliability coefficients stay within [0, 1]. Point estimates are never truncated. When any truncation occurs, a note reports the total number of truncated components across replicates. A large count relative to the number of replicates signals a weakly identified design; check the nesting direction of the termlist ({cmd:a|b} means {it:a} nested within {it:b}) and see the jackknife-size warning in {help mvgstudy##bootstrap:mvgstudy}.{p_end}
 
 {pstd}{bf:Current mode:} the output matrix has 3 rows (one per quantity) and 4 columns ({cmd:estimate}, {cmd:se}, {cmd:ci_lo}, {cmd:ci_hi}).{p_end}
 
-{pstd}{bf:Sweep mode:} for {it:n} projected sample-size combinations, the output matrix has 3×{it:n} rows: the three quantities repeat for each projected design, labeled {cmd:r}{it:i}{cmd:_var_delta}, {cmd:r}{it:i}{cmd:_var_tau}, {cmd:r}{it:i}{cmd:_erho2}, etc.{p_end}
+{pstd}{bf:Sweep mode:} for {it:n} projected sample-size combinations, the output matrix has 3×{it:n} rows: the three quantities repeat for each projected design, labeled {cmd:r}{it:i}{cmd:_var_delta}, {cmd:r}{it:i}{cmd:_var_tau}, {cmd:r}{it:i}{cmd:_erho2}, etc. When the sweep has a single design point (every {opt facetnum()} value 1), the rows carry the bare current-mode labels.{p_end}
 
 
 {marker fixedfacet}{...}
@@ -163,7 +166,7 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 
 {pstd}Fixing items always produces Eρ² ≥ the fully-random Eρ² at the same n_i and n_h, because item sampling variance is removed from the error denominator.{p_end}
 
-{pstd}{bf:State restoration.} After each fixed-facet D-study, {cmd:mvdstudy} automatically restores the original design. Subsequent calls (e.g., to change {it:n_i} or to run a fully-random sweep) always operate on the original components.{p_end}
+{pstd}{bf:State restoration.} After each fixed-facet D-study, {cmd:mvdstudy} automatically restores the original design, also when the command exits with an error after the augmentation (for example, a {opt facetnum()} of the wrong length). Subsequent calls (e.g., to change {it:n_i} or to run a fully-random sweep) always operate on the original components.{p_end}
 
 
 {marker examples}{...}
@@ -252,7 +255,7 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 
 {synoptset 26 tabbed}{...}
 {p2col 5 26 30 2: Matrices}{p_end}
-{synopt:{cmd:r(}{it:varname}{cmd:)}}D-study projection matrix for outcome {it:varname}. Columns: one per non-object facet (sample sizes) plus {cmd:error_var}, {cmd:true_var}, and the reliability coefficient. Rows: one per projected design point.{p_end}
+{synopt:{cmd:r(}{it:varname}{cmd:)}}D-study projection matrix for outcome {it:varname}. Columns: one per non-object, non-fixed facet that appears in an error effect (sample sizes, sorted facet order), then {cmd:Error} (error variance), {cmd:True} (universe-score variance) and {cmd:Rel.} (Eρ² or Φ). Rows: one per projected design point, sorted by the sample-size columns. With no remaining error effect the matrix is 1×3 ({cmd:0}, true variance, {cmd:1}).{p_end}
 {synopt:{cmd:r(composite)}}D-study projection matrix for the composite score (when {opt compositeweights()} is specified).{p_end}
 
 {pstd}When {cmd:bootstrap} is specified, {cmd:mvdstudy} additionally stores:{p_end}
@@ -260,6 +263,7 @@ A fixed facet is not randomly sampled from a universe; its variance components a
 {synoptset 26 tabbed}{...}
 {p2col 5 26 30 2: Matrices (bootstrap)}{p_end}
 {synopt:{cmd:r(dboot_}{it:varname}{cmd:)}}bootstrap summary for outcome {it:varname}: (3×n_rows)×4 matrix with rows labeled {cmd:var_delta}/{cmd:var_Delta}, {cmd:var_tau}, {cmd:erho2}/{cmd:phi} (current mode) or {cmd:r}{it:i}{cmd:_}{it:qty} (sweep mode), and columns {cmd:estimate}, {cmd:se}, {cmd:ci_lo}, {cmd:ci_hi}.{p_end}
+{synopt:{cmd:r(dboot_composite)}}the same for the composite score (when {opt compositeweights()} is specified).{p_end}
 
 
 {marker reference}{...}

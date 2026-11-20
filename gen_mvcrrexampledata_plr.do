@@ -38,6 +38,12 @@
 //
 // Seed: 90210 (matches the mvgstudy example-data convention)
 
+// v1.5.2 (S36): pin everything the draws depend on, so the file is reproduced
+// exactly in any session (rng type, seed, tie-breaking of unstable sorts).
+version 19
+set rng mt64
+set sortseed 90210
+
 local seed 90210
 local n_p  200
 local n_l  6
@@ -80,6 +86,7 @@ foreach f in l r {
 	save `eff_`f''
 	restore
 	merge m:1 `f' using `eff_`f'', nogenerate
+	sort p l r, stable
 }
 preserve
 keep p r
@@ -91,6 +98,7 @@ tempfile eff_pr
 save `eff_pr'
 restore
 merge m:1 p r using `eff_pr', nogenerate
+sort p l r, stable
 preserve
 keep l r
 duplicates drop
@@ -101,6 +109,7 @@ tempfile eff_lr
 save `eff_lr'
 restore
 merge m:1 l r using `eff_lr', nogenerate
+sort p l r, stable
 
 gen Ahat  = .15 + a_p + a_l + a_r + a_pl + a_pr + a_lr + a_plr
 gen Jhat  = .55 + j_p + j_l + j_r + j_pl + j_pr + j_lr + j_plr

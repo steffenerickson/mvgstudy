@@ -1,23 +1,99 @@
 //----------------------------------------------------------------------------//
-// mvgstudy Mata source  version 1.5.1  27aug2026
+// mvgstudy Mata source  version 1.5.2  20nov2026
 // Compiled into lmvgstudy.mlib by build_mlib.do.  Not installed by the .pkg.
 //----------------------------------------------------------------------------//
 mata
 
 // Standalone functions
 
+// Split "(varlist = termlist)" into the locals vars and effects.  The "=" is
+// located in the string, not among the tokens, so it may be written with or
+// without surrounding spaces (v1.5.2; "x2=p" used to drop both tokens).
 void parse_equation_mata(string scalar equation)
 {
-	string rowvector	toks
-	real rowvector		eq_pos
-	real scalar			i
+	string scalar		s
+	string rowvector	vars, effs
+	real scalar			eq
 
-	toks   = tokens(subinstr(subinstr(equation,"(",""),")",""))
-	eq_pos = strpos(toks,"=")
-	i = 1
-	while (eq_pos[i] < 1) ++i
-	st_local("vars",    invtokens(toks[1, 1..i-1]))
-	st_local("effects", invtokens(toks[1, i+1..cols(toks)]))
+	s  = subinstr(subinstr(equation, "(", ""), ")", "")
+	eq = strpos(s, "=")
+	if (eq == 0) {
+		errprintf("mvgstudy: invalid syntax -- expected (varlist = termlist)\n")
+		exit(198)
+	}
+	if (strpos(substr(s, eq + 1, .), "=") > 0) {
+		errprintf("mvgstudy: invalid syntax -- more than one '=' in (varlist = termlist)\n")
+		exit(198)
+	}
+	vars = tokens(substr(s, 1, eq - 1))
+	effs = tokens(substr(s, eq + 1, .))
+	if (length(vars) == 0) {
+		errprintf("mvgstudy: invalid syntax -- no outcome variables before '='\n")
+		exit(198)
+	}
+	if (length(effs) == 0) {
+		errprintf("mvgstudy: invalid syntax -- no terms after '='\n")
+		exit(198)
+	}
+	st_local("vars",    invtokens(vars))
+	st_local("effects", invtokens(effs))
+}
+
+// Term syntax (v1.5.2): every term is facet names joined by "#" (crossing)
+// and "|" (nesting), with no empty name ("i||p", "p#", "|p") and no facet
+// repeated within the term ("p#p").  Called on the termlist as typed.
+void _mvg_check_terms(string rowvector effs)
+{
+	string rowvector	toks
+	real scalar			e
+
+	for (e = 1; e <= length(effs); e++) {
+		if (regexm(effs[e], "^[#|]") | regexm(effs[e], "[#|]$") |
+		    regexm(effs[e], "[#|][#|]")) {
+			errprintf("mvgstudy: malformed term '%s' (empty facet name around '#' or '|')\n", effs[e])
+			exit(198)
+		}
+		toks = tokens(subinstr(subinstr(effs[e], "|", " "), "#", " "))
+		if (rows(uniqrows(toks')) < length(toks)) {
+			errprintf("mvgstudy: malformed term '%s' (a facet appears more than once)\n", effs[e])
+			exit(198)
+		}
+	}
+}
+
+// Design checks on the expanded, length-sorted termlist (v1.5.2): no two
+// terms may have the same facet set (e.g. "p#i" and "i#p", or "p" twice),
+// and the last (longest) term must contain every facet -- it is the residual
+// that the EMS and CP-terms solutions are built around.
+void _mvg_check_design(string rowvector effs)
+{
+	string rowvector	allf, lastf, missf
+	string scalar		k1, k2
+	real scalar			e, e2, f
+
+	for (e = 1; e <= length(effs); e++) {
+		k1 = invtokens(sort(tokens(subinstr(subinstr(effs[e], "|", " "), "#", " "))', 1)')
+		for (e2 = e + 1; e2 <= length(effs); e2++) {
+			k2 = invtokens(sort(tokens(subinstr(subinstr(effs[e2], "|", " "), "#", " "))', 1)')
+			if (k1 == k2) {
+				errprintf("mvgstudy: terms '%s' and '%s' have the same facets; each effect may appear only once\n",
+				          effs[e], effs[e2])
+				exit(198)
+			}
+		}
+	}
+	allf  = uniqrows(tokens(subinstr(subinstr(invtokens(effs), "|", " "), "#", " "))')'
+	lastf = tokens(subinstr(subinstr(effs[length(effs)], "|", " "), "#", " "))
+	missf = J(1, 0, "")
+	for (f = 1; f <= length(allf); f++) {
+		if (sum(lastf :== allf[f]) == 0) missf = (missf, allf[f])
+	}
+	if (length(missf) > 0) {
+		errprintf("mvgstudy: the longest term '%s' lacks facet(s) %s; the termlist must include the\n",
+		          effs[length(effs)], invtokens(missf))
+		errprintf("  highest-order (residual) term containing every facet\n")
+		exit(198)
+	}
 }
 
 void expand_if_residual()
@@ -127,6 +203,22 @@ real scalar _effect_subset(string scalar eff_A, string scalar eff_B)
 	return(1)
 }
 
+// BCa bias-correction proportion (v1.5.2, S25): share of bootstrap values
+// below theta_hat, counting values equal to theta_hat (within 1e-12
+// relative) as one half, so a replicate that reproduces the point estimate up
+// to rounding does not move z0 by floating-point noise.
+// z0 = invnormal(_mvg_bca_prop_less(boot, theta)) after clamping.
+real scalar _mvg_bca_prop_less(real colvector boot_vals, real scalar theta_hat)
+{
+	real scalar    tol
+	real colvector tie
+
+	if (rows(boot_vals) == 0) return(.)
+	tol = 1e-12 * abs(theta_hat)
+	tie = (abs(boot_vals :- theta_hat) :<= tol)
+	return((sum((boot_vals :< theta_hat) :& !tie) + 0.5 * sum(tie)) / rows(boot_vals))
+}
+
 // Class Definition
 
 class mvgstudy
@@ -136,10 +228,14 @@ class mvgstudy
 	public:
 	//---------//
 
+	// Constructor: initializes flags that gate notes (v1.5.2)
+	void new()
+
 	// Gstudy routines
 	void init_inputs()
 	void init_inputs_direct()
 	void mvgstudy_main_routine()
+	void force_cp_solve()       // test hook (v1.5.2): re-estimate the current data via the CP-terms path
 
 	// D Study routines
 	void init_dstudyinputs()
@@ -173,9 +269,19 @@ class mvgstudy
 	real scalar      crr_deps       // divisor applied to sigma2_eps
 	real scalar      crr_isbal      // 1 = balanced G-study (Wishart plug-in exact)
 
+	// v1.5.2 (S27): estimation sample, set by the mvgstudy wrapper
+	real colvector   est_obs        // observation numbers of the rows used
+	string scalar    est_sig        // _datasignature (fast) of est_sigvars
+	string scalar    est_sigvars    // outcome and facet variables signed
+	string rowvector est_facvars    // facet variables
+	real matrix      est_Z          // their raw values on the est_obs rows
+
 	// Mata functions used in stata wrapper program
 	string matrix sortbylength()
 	real vector flip_select()
+
+	// BCa interval for one quantity (public for testing, v1.5.2)
+	real rowvector bca_ci()
 
 	// Gstudy objects
 	string vector   effects
@@ -275,18 +381,19 @@ class mvgstudy
 	string rowvector _flat_facets()
 	string rowvector _setdiff()
 	real rowvector   _find_facet_cols_in_key()
-	real scalar      _kcoef_mu_alpha()
+	real colvector   _cellgroup()
 	real scalar      _kcoef_beta_alpha()
-	real scalar      _ncells()
 	real matrix      _get_means_only()
 
-	real scalar relativevariance()
-	real scalar profilevar()
-	real scalar errorprofilevar()
+	// v1.5.2: nested-facet coding (S3)
+	void             _renumber_nested()
 
-	// Phase 10: BCa helpers
+	// Phase 10: BCa helpers (bca_ci is public from v1.5.2 so it can be tested)
 	real scalar    bca_acceleration()
-	real rowvector bca_ci()
+	real colvector jack_grp_      // v1.5.2 (S34): jackknife row -> bootunit facet (group) id
+	real colvector _jgrp()
+	void           _boot_notes()
+	real scalar    bca_nfb_         // BCa intervals that fell back to percentile (S32)
 
 	// Phase 12/13: CRR internals
 	real rowvector   _crr_resolve_idx()
@@ -298,6 +405,9 @@ class mvgstudy
 	real matrix      _crr_psd()
 	real matrix      _crr_raw_stack()
 	void             _crr_push()
+
+	// v1.5.2 (S10): replicate components for the D-study bootstrap
+	void             _ds_rep_covcomps()
 
 	// Phase 11: augmentation weights (original effects x augmented effects);
 	// empty when no fixed facets are applied
@@ -339,6 +449,17 @@ class mvgstudy
 }
 
 // Public Routines
+
+// quiet_ gates the notes printed by init_inputs_direct / solve_cp_system /
+// emcpmatrixprocedure.  It was never initialized before v1.5.2, and a missing
+// value is true in Mata, so the notes never printed on the main object.
+// Scratch instances in run_bootstrap set quiet_ = 1 before each init.
+void mvgstudy::new()
+{
+	quiet_   = 0
+	bca_nfb_ = 0
+}
+
 void mvgstudy::init_inputs(transmorphic sscplist,
                            string vector effects,
                            string vector facets,
@@ -398,8 +519,9 @@ void mvgstudy::init_dstudyinputs(string scalar objmeasurement,
 			this.projectionnum = projectionnum_vec
 		}
 		else {
-			errprintf("mvdstudy: facetnum expects %g value(s) for %g non-object facet(s)\n",
-			          length(design_nonobj_n), length(design_nonobj_n))
+			errprintf("mvdstudy: facetnum() has %g value(s); expected 1 or %g (one per non-object facet: %s)\n",
+			          length(projectionnum_vec), length(design_nonobj_n),
+			          invtokens(select(facets, facets :!= objmeasurement)))
 			exit(198)
 		}
 	}
@@ -435,15 +557,21 @@ void mvgstudy::mvdstudy_main_routine()
 	}
 }
 
-void mvgstudy::export_projections()
+// v1.5.2 (S35): with a prefix, matrix j (in the order of local vars) is pushed to
+// prefix + "j" instead of to a Stata matrix named after the outcome.
+void mvgstudy::export_projections(| string scalar prefix)
 {
 	string scalar	stringlist, colnames
 	transmorphic	loc
+	real scalar     j
 
 	stringlist = ""
+	j = 0
 	for (loc=asarray_first(projections); loc!=NULL; loc=asarray_next(projections, loc)) {
+		j++
 		stringlist = stringlist + " " + asarray_key(projections, loc)
-		st_matrix(asarray_key(projections, loc), asarray_contents(projections, loc))
+		st_matrix((args() ? prefix + strofreal(j) : asarray_key(projections, loc)),
+		          asarray_contents(projections, loc))
 	}
 	colnames = invtokens((uniqueffects , "Error" , "True" , "Rel."))
 	st_local("vars",     stringlist)
@@ -534,26 +662,48 @@ void mvgstudy::get_compsstacked()
 	}
 }
 
+// v1.5.2 (S2): an effect with df <= 0 (possible on the rank-deficient
+// fallback path, where df comes from observed cell counts, and for a facet
+// with one level) has no mean-square matrix.  Its MS enters the solution as
+// zero so it cannot contaminate other effects, and every component whose EMS
+// equation involves it (P[i,j] != 0: effect i is a subset of effect j) is set
+// to missing, with a note naming the effects.
 void mvgstudy::emcpmatrixprocedure()
 {
 	string scalar	name
-	real scalar 	skip, i, j
+	real scalar 	skip, i, j, k
 	real matrix 	rangemat, starting, ending, inv_p, temp, res
+	real rowvector	noest, dropped
 
 	covcomps = asarray_create()
 	skip     = cols(compsstacked)
+	k        = cols(compsstacked)
 	rangemat = range(0, rows(compsstacked), skip)
 	starting = rangemat[1..(rows(rangemat)-1)]:+1
 	ending   = rangemat[2..rows(rangemat)]
 	inv_p    = luinv(P)
+	noest    = J(1, cols(P), 0)
+	for (j = 1; j <= cols(P); j++) noest[j] = (missing(df[j]) | df[j] <= 0)
+	dropped  = J(1, cols(P), 0)
 	for(i=1;i<=cols(P);i++){
 		res = J(cols(compsstacked),cols(compsstacked),0)
 		for(j=1;j<=cols(P);j++) {
+			if (noest[j]) {
+				if (P[i,j] != 0) dropped[i] = 1
+				continue
+			}
 			temp = compsstacked[starting[j]..ending[j], 1..cols(compsstacked)]
 			res  = res + (temp * inv_p[i,j])
 		}
+		if (dropped[i]) res = J(k, k, .)
 		name = "emcp" + strofreal(i)
 		asarray(covcomps, name, res)
+	}
+	if (sum(noest) > 0 & !quiet_) {
+		printf("{text}Note: effect(s) %s have df <= 0 and are not estimable;{smcl}\n",
+		       invtokens(select(effects, noest)))
+		printf("{text}      components set to missing: %s{smcl}\n",
+		       invtokens(select(effects, dropped)))
 	}
 }
 
@@ -571,23 +721,40 @@ void mvgstudy::init_inputs_direct(real matrix Y,
 	real scalar     jj_n, kk_n
 	real colvector  uniq_n, sel
 	real scalar     warn_exp, warn_obs, warn_pct, warn_small_n
+	real vector     fl
 
 	Y_data = Y
+	Z_data = Z
+	this.effects = effects_in
+	this.facets  = facets_in
+	this.varlist = varlist_in
+	// Listwise exclusion of rows with a missing outcome.  The ado excludes
+	// them (markout) before facet levels are counted, so this is a guard for
+	// direct Mata callers (v1.5.2, S4).
+	filter_missing_values()
+
 	// Normalize each facet column to sequential 1-indexed ranks so the
 	// packed-integer row formula works even when variable values have gaps.
-	Z_norm = Z
-	for (jj_n=1; jj_n<=cols(Z); jj_n++) {
-		uniq_n = uniqrows(Z[.,jj_n])
+	// Facet-level counts are taken from the data as passed (v1.5.2, S24):
+	// facetlevels_in is superseded, so bootstrap and jackknife replicates
+	// (relabelled children, deleted units) are counted from their own rows.
+	Z_norm = Z_data
+	fl     = J(cols(Z_data), 1, .)
+	for (jj_n=1; jj_n<=cols(Z_data); jj_n++) {
+		uniq_n = uniqrows(Z_data[.,jj_n])
 		for (kk_n=1; kk_n<=rows(uniq_n); kk_n++) {
-			sel = selectindex(Z[.,jj_n] :== uniq_n[kk_n])
+			sel = selectindex(Z_data[.,jj_n] :== uniq_n[kk_n])
 			Z_norm[sel, jj_n] = J(rows(sel), 1, kk_n)
 		}
+		fl[jj_n] = rows(uniq_n)
 	}
-	Z_data           = Z_norm
-	this.effects      = effects_in
-	this.facets       = facets_in
-	this.varlist      = varlist_in
-	this.facetlevels  = facetlevels_in
+	if (rows(facetlevels_in) == 1 & cols(facetlevels_in) > 1) fl = fl'
+	// Nested facets: codes restart within each parent combination, and the
+	// level count is the maximum per parent (v1.5.2, S3), so results do not
+	// depend on whether child IDs are unique within parents or globally.
+	_renumber_nested(Z_norm, fl, effects_in, facets_in)
+	Z_data            = Z_norm
+	this.facetlevels  = fl
 	cmcache           = asarray_create()
 	szcache           = asarray_create()
 
@@ -600,14 +767,14 @@ void mvgstudy::init_inputs_direct(real matrix Y,
 	}
 	else {
 		warn_exp = 1
-		for (jj_n=1; jj_n<=length(facetlevels_in); jj_n++) warn_exp = warn_exp * facetlevels_in[jj_n]
+		for (jj_n=1; jj_n<=length(fl); jj_n++) warn_exp = warn_exp * fl[jj_n]
 		warn_obs = rows(asarray(szcache, invtokens(facets_in, "#")))
 		warn_pct = round(100 * (warn_exp - warn_obs) / warn_exp)
 		if (!quiet_) {
-			printf("{text}Note: unbalanced design detected ({res}%g%%{text} of fully-saturated cells missing).{smcl}\n", warn_pct)
-			printf("{text}      Using exact CP-terms method (Brennan, 2001, Sec. 11.1.3).{smcl}\n")
+			printf("{text}Note: unbalanced design detected ({res}%g{text} of {res}%g{text} fully-crossed cells empty, %g%%);{smcl}\n",
+			       warn_exp - warn_obs, warn_exp, warn_pct)
+			printf("{text}      using the CP-terms method (Brennan, 2001, Sec. 11.1.3) with centred CP terms.{smcl}\n")
 		}
-		filter_missing_values()
 		get_df_unbalanced()
 		cp_solved = 0
 		get_cp_all()
@@ -620,7 +787,73 @@ void mvgstudy::init_inputs_direct(real matrix Y,
 		}
 	}
 
-	init_inputs(sscplist, effects_in, facets_in, varlist_in, facetlevels_in, df)
+	init_inputs(sscplist, effects_in, facets_in, varlist_in, fl, df)
+}
+
+// v1.5.2 (S3): renumber nested facets within their parents.
+// A facet f is nested when it appears left of the first "|" of some term;
+// its parents are every facet right of that "|" (union over such terms;
+// i|h|p gives parents h and p).  f is renumbered only when every term that
+// contains f also contains all of its parents -- then a cell is always
+// identified jointly with the parents, and renumbering 1..n within each
+// parent combination is a bijection on cells.  Its level count fl[f] becomes
+// the maximum number of children per parent combination.  Parent values are
+// read from the globally normalized matrix before any column is rewritten,
+// so the order in which facets are processed does not matter.
+// Zn and fl are modified in place.
+void mvgstudy::_renumber_nested(real matrix Zn, real vector fl,
+                                string vector effs, string vector facs)
+{
+	real matrix      Zg
+	real scalar      f, e, ok, r, n, rk, maxr, newgrp
+	real rowvector   pc
+	real colvector   ord, newcol
+	string rowvector par
+
+	Zg = Zn
+	n  = rows(Zg)
+	if (n == 0) return
+	for (f = 1; f <= length(facs); f++) {
+		par = _nesting_parents(facs[f], effs)
+		if (length(par) == 0) continue
+		ok = 1
+		for (e = 1; e <= length(effs); e++) {
+			if (!_facet_in_effect(effs[e], facs[f])) continue
+			for (r = 1; r <= length(par); r++) {
+				if (!_facet_in_effect(effs[e], par[r])) ok = 0
+			}
+		}
+		if (!ok) continue
+		pc = J(1, length(par), 0)
+		for (r = 1; r <= length(par); r++) {
+			for (e = 1; e <= length(facs); e++) {
+				if (facs[e] == par[r]) pc[r] = e
+			}
+		}
+		if (min(pc) == 0) continue
+		ord    = order(Zg[., (pc, f)], (1..(length(pc) + 1)))
+		newcol = J(n, 1, .)
+		rk     = 0
+		maxr   = 0
+		for (r = 1; r <= n; r++) {
+			if (r == 1) {
+				newgrp = 1
+			}
+			else {
+				newgrp = (rowsum(Zg[ord[r], pc] :!= Zg[ord[r-1], pc]) > 0)
+			}
+			if (newgrp) {
+				rk = 1
+			}
+			else if (Zg[ord[r], f] != Zg[ord[r-1], f]) {
+				rk++
+			}
+			newcol[ord[r]] = rk
+			if (rk > maxr) maxr = rk
+		}
+		Zn[., f] = newcol
+		fl[f]    = maxr
+	}
 }
 
 // Populate this.df.
@@ -1278,7 +1511,7 @@ void mvgstudy::absolute_errors_effects(real vector variances)
 	real matrix 	s1, s2
 	string matrix 	erroreffects
 	real scalar     fi, ri, found_in_proj
-	string rowvector canonical_facets
+	string rowvector canonical_facets, efftoks
 
 	s1 = effects':== objmeasurement
 	s2 = flip_select(s1)
@@ -1292,7 +1525,13 @@ void mvgstudy::absolute_errors_effects(real vector variances)
 		uniqueffects  = J(1, 0, "")
 		return
 	}
-	projectionmat = strtrim(subinstr(subinstr(subinstr(erroreffects,"|"," "), "#"," "),objmeasurement," "))
+	// v1.5.2 (S12): drop the object facet as a whole token (a substring
+	// replacement corrupted facet names containing it, e.g. "pr" for object p).
+	projectionmat = J(rows(erroreffects), 1, "")
+	for (ri = 1; ri <= rows(erroreffects); ri++) {
+		efftoks = tokens(subinstr(subinstr(erroreffects[ri], "|", " "), "#", " "))
+		projectionmat[ri] = invtokens(select(efftoks, efftoks :!= objmeasurement))
+	}
 
 	// Build canonical uniqueffects: non-object facets that appear in projectionmat,
 	// in the canonical order established by c.facets (alphabetical from uniqrows).
@@ -1319,7 +1558,7 @@ void mvgstudy::relative_errors_effects(real vector variances)
 	real colvector  s3
 	string matrix 	erroreffects
 	real scalar     fi, ri, found_in_proj, ei
-	string rowvector canonical_facets
+	string rowvector canonical_facets, efftoks
 
 	s1 = effects':==objmeasurement
 	s2 = flip_select(s1)
@@ -1342,7 +1581,13 @@ void mvgstudy::relative_errors_effects(real vector variances)
 		uniqueffects  = J(1, 0, "")
 		return
 	}
-	projectionmat = strtrim(subinstr(subinstr(subinstr(erroreffects,"|"," "), "#"," "),objmeasurement," "))
+	// v1.5.2 (S12): drop the object facet as a whole token (a substring
+	// replacement corrupted facet names containing it, e.g. "pr" for object p).
+	projectionmat = J(rows(erroreffects), 1, "")
+	for (ri = 1; ri <= rows(erroreffects); ri++) {
+		efftoks = tokens(subinstr(subinstr(erroreffects[ri], "|", " "), "#", " "))
+		projectionmat[ri] = invtokens(select(efftoks, efftoks :!= objmeasurement))
+	}
 
 	// Build canonical uniqueffects: non-object facets that appear in projectionmat,
 	// in the canonical order established by c.facets (alphabetical from uniqrows).
@@ -1370,6 +1615,9 @@ real matrix mvgstudy::errorprojections()
 	real scalar 	colspan, difference, i, j, fi, fj
 	transmorphic 	inner, mats, outerarray, loc
 	real vector 	nums, div, temp2
+	real rowvector	projnum_u
+	string rowvector	nonobj
+	real scalar		trtol
 
 	// uniqueffects is set canonically by relative/absolute_errors_effects
 	colspan = length(uniqueffects)
@@ -1378,10 +1626,14 @@ real matrix mvgstudy::errorprojections()
 	// variance components at zero so that ratios such as
 	// true / (true + error) stay within [0, 1].  Off (ds_trunc_ == 0) for point
 	// estimates so non-bootstrap output is unchanged.
+	// v1.5.2 (S31): only components below -tol (tol = 1e-12 x the largest
+	// absolute component of the replicate) are counted and truncated, so
+	// rounding noise of either sign around zero does not change the count.
 	if (ds_trunc_ == 1) {
-		ds_ntrunc_ = ds_ntrunc_ + sum(errorvariances :< 0) + (objmeasurevariance < 0)
-		errorvariances     = errorvariances :* (errorvariances :> 0)
-		objmeasurevariance = max((objmeasurevariance, 0))
+		trtol = 1e-12 * max(abs((vec(errorvariances) \ objmeasurevariance)))
+		ds_ntrunc_ = ds_ntrunc_ + sum(errorvariances :< -trtol) + (objmeasurevariance < -trtol)
+		errorvariances     = errorvariances :* (errorvariances :>= -trtol)
+		if (objmeasurevariance < -trtol) objmeasurevariance = 0
 	}
 
 	// --- All non-object facets absorbed (e.g., every non-object facet fixed) ---
@@ -1420,6 +1672,16 @@ real matrix mvgstudy::errorprojections()
 	}
 
 	// --- Sweep mode (observe_only=0) ---
+	// v1.5.2 (S11): projectionnum is given per non-object facet in this.facets
+	// order; pick each uniqueffects facet's size by name (uniqueffects can be a
+	// strict subset, e.g. after fix() removes nested effects).
+	projnum_u = J(1, colspan, .)
+	nonobj    = select(facets, facets :!= objmeasurement)
+	for (fi = 1; fi <= colspan; fi++) {
+		for (fj = 1; fj <= length(nonobj); fj++) {
+			if (nonobj[fj] == uniqueffects[fi]) projnum_u[fi] = projectionnum[fj]
+		}
+	}
 	res = J(0,colspan,"")
 	for (i=1;i<=rows(projectionmat);i++) {
 		difference = colspan - cols(tokens(projectionmat[i]))
@@ -1434,7 +1696,7 @@ real matrix mvgstudy::errorprojections()
 	}
 	for (i=1;i<=colspan;i++) {
 		numres = (res:==uniqueffects[i])
-		for (j=1;j<=projectionnum[i];j++) {
+		for (j=1;j<=projnum_u[i];j++) {
 			M = numres * j
 			asarray(asarray(outerarray,uniqueffects[i]),strofreal(j),M)
 		}
@@ -1443,7 +1705,7 @@ real matrix mvgstudy::errorprojections()
 	mats  = asarray_create()
 	first = asarray(asarray(outerarray, uniqueffects[1]), "1")
 	zero  = first * 0
-	combine_matrices(outerarray,"", zero, 1, uniqueffects, projectionnum, mats)
+	combine_matrices(outerarray,"", zero, 1, uniqueffects, projnum_u, mats)
 	result = J(0,cols(first)+3,.)
 
 	for (loc=asarray_first(mats); loc!=NULL; loc=asarray_next(mats, loc)) {
@@ -1541,117 +1803,99 @@ void mvgstudy::filter_missing_values()
 	szcache = asarray_create()
 }
 
-// Compute CP(α) = M_α' * M_α for each effect α and store in cpcache.
+// v1.5.2 (S1): centred CP terms.
+//   CP*(β) = Σ_b (ȳ_b − u_β)(ȳ_b − u_β)',  u_β = unweighted mean of the β cell means.
+// Centring each term at its own mean makes the estimator invariant to y -> y + c
+// (Brennan's uncentred CP terms are unbiased but not translation invariant under
+// imbalance); balanced data give the same components as the SSCP path.
 void mvgstudy::get_cp_all()
 {
 	string scalar    eff, fkey
-	real matrix      means_mat
-	real rowvector   grand_mean
+	real matrix      Mc
 	real scalar      i
 
 	cpcache = asarray_create()
-
-	_cache_cellmeans("")
-	grand_mean = asarray(cmcache, "")
-	asarray(cpcache, "", grand_mean' * grand_mean)
-
 	for (i = 1; i <= length(effects); i++) {
-		eff   = effects[i]
-		fkey  = _flat_key(eff)
+		eff  = effects[i]
+		fkey = _flat_key(eff)
 		_cache_cellmeans(fkey)
-		means_mat = _get_means_only(fkey)
-		asarray(cpcache, eff, means_mat' * means_mat)
+		Mc = _get_means_only(fkey)
+		Mc = Mc :- mean(Mc)
+		asarray(cpcache, eff, Mc' * Mc)
 	}
 }
 
-// Build the (m+1) × (m+1) K coefficient matrix from observed cell counts.
+// m × m coefficient matrix:  E CP*(β_i) = Σ_j K_mat[i,j] Σ(α_j)   (no grand-mean equation)
 void mvgstudy::get_cp_coefficients()
 {
-	real scalar   m, i, j, n_plus
-	string scalar eff_beta, eff_alpha
+	real scalar   m, i, j
 
 	m     = length(effects)
-	K_mat = J(m+1, m+1, 0)
-	n_plus = rows(Y_data)
-
-	// Row 1: grand mean equation  ECP(μ) = μμ' + Σ_α K[μ,α] σ(α)
-	K_mat[1, 1] = 1
-	for (j = 1; j <= m; j++) {
-		K_mat[1, j+1] = _kcoef_mu_alpha(effects[j], n_plus)
-	}
-
-	// Rows 2..m+1: effect equations  ECP(β) = n_β μμ' + Σ_α K[β,α] σ(α)
+	K_mat = J(m, m, 0)
 	for (i = 1; i <= m; i++) {
-		eff_beta       = effects[i]
-		K_mat[i+1, 1]  = _ncells(eff_beta)
 		for (j = 1; j <= m; j++) {
-			eff_alpha       = effects[j]
-			K_mat[i+1, j+1] = _kcoef_beta_alpha(eff_beta, eff_alpha)
+			K_mat[i, j] = _kcoef_beta_alpha(effects[i], effects[j])
 		}
 	}
 }
 
-// K[μ, α] = Σ_{α-cells} n²_a / n_+²
-real scalar mvgstudy::_kcoef_mu_alpha(string scalar alpha, real scalar n_plus)
-{
-	string scalar   fkey
-	real colvector  sz
-
-	fkey = _flat_key(alpha)
-	_cache_cellmeans(fkey)
-	sz = asarray(szcache, fkey)
-	return(sum(sz :^ 2) / n_plus^2)
-}
-
-// K[β, α] using Brennan Eq. 11.37 (C-terms):
-//   K = Σ_{β-cells b} Σ_{γ-cells within b} n²_bγ / n²_b
-// where γ = flat_facets(α) not in flat_facets(β).
+// K*[β,α] = Σ_(b,a) (n_ba/n_b)² − (1/n_β) Σ_a (Σ_b n_ba/n_b)²
+// over the observed cells (b,a) of flat(β) ∪ flat(α); the first term is Brennan Eq. 11.37.
+// Column positions are looked up by name, so no facet-order assumption is needed (S20).
 real scalar mvgstudy::_kcoef_beta_alpha(string scalar beta, string scalar alpha)
 {
 	string rowvector  flat_a, flat_b, gamma
-	string scalar     b_key, bg_key
-	real matrix       entry_bg, entry_b
-	real colvector    sz_bg, sz_b
-	real rowvector    b_col_in_bg, b_vals
-	real scalar       K_val, b, bg, n_b, match, fi
+	string scalar     bg_key
+	real matrix       E, kb, ka, info
+	real colvector    sz, ob, oa, nbs, g, r, S
+	real rowvector    bcol, acol
+	real scalar       n_beta
 
 	flat_a = _flat_facets(alpha)
 	flat_b = _flat_facets(beta)
 	gamma  = _setdiff(flat_a, flat_b)
-
-	b_key = _canonical_key(flat_b)
-
-	// Special case: α ⊆ β (γ empty) → K = n_cells_β
-	if (length(gamma) == 0) {
-		_cache_cellmeans(b_key)
-		return(rows(asarray(cmcache, b_key)))
-	}
-
-	// General case
-	bg_key = _canonical_key((flat_b, gamma))
-	_cache_cellmeans(b_key)
+	bg_key = _canonical_key((flat_b, gamma))      // = β's key when γ is empty
 	_cache_cellmeans(bg_key)
+	E    = asarray(cmcache, bg_key)
+	sz   = asarray(szcache, bg_key)
+	bcol = _find_facet_cols_in_key(flat_b, bg_key)
+	acol = _find_facet_cols_in_key(flat_a, bg_key)
 
-	entry_b  = asarray(cmcache, b_key)
-	entry_bg = asarray(cmcache, bg_key)
-	sz_b     = asarray(szcache, b_key)
-	sz_bg    = asarray(szcache, bg_key)
+	// n_b for each (b,a) cell: group the (b,a) cells by their β codes
+	kb     = E[., bcol]
+	ob     = order(kb, 1..cols(kb))
+	g      = _cellgroup(kb[ob, .])                // β-cell id 1..n_β, rows in ob order
+	info   = panelsetup(g, 1)
+	n_beta = rows(info)
+	nbs    = panelsum(sz[ob], info)               // n_b
+	r      = sz[ob] :/ nbs[g]                     // n_ba / n_b, rows in ob order
 
-	b_col_in_bg = _find_facet_cols_in_key(flat_b, bg_key)
+	// S_a = Σ_b n_ba / n_b for each α cell
+	ka = E[ob, acol]
+	oa = order(ka, 1..cols(ka))
+	S  = panelsum(r[oa], panelsetup(_cellgroup(ka[oa, .]), 1))
 
-	K_val = 0
-	for (b = 1; b <= rows(entry_b); b++) {
-		n_b    = sz_b[b]
-		b_vals = entry_b[b, 1..length(flat_b)]
-		for (bg = 1; bg <= rows(entry_bg); bg++) {
-			match = 1
-			for (fi = 1; fi <= length(flat_b); fi++) {
-				if (entry_bg[bg, b_col_in_bg[fi]] != b_vals[fi]) match = 0
-			}
-			if (match) K_val = K_val + sz_bg[bg]^2 / n_b^2
-		}
-	}
-	return(K_val)
+	return(sum(r :^ 2) - sum(S :^ 2) / n_beta)
+}
+
+// Group id 1..G of the rows of a matrix already sorted on all its columns
+// (panelsetup() takes a single id column).
+real colvector mvgstudy::_cellgroup(real matrix Ks)
+{
+	if (rows(Ks) == 1) return(1)
+	return(runningsum(1 \ (rowsum(Ks[|2,1 \ rows(Ks),cols(Ks)|] :!= Ks[|1,1 \ rows(Ks)-1,cols(Ks)|]) :> 0)))
+}
+
+// Test hook (v1.5.2): estimate the components of the data in Y_data/Z_data through the
+// CP-terms path, whatever the balance of the design (used to check that balanced data give
+// the same components on both paths).  Overwrites covcomps and cp_solved.
+void mvgstudy::force_cp_solve()
+{
+	cmcache = asarray_create()
+	szcache = asarray_create()
+	get_cp_all()
+	get_cp_coefficients()
+	solve_cp_system()
 }
 
 // Solve K * X = CP_stack; populate covcomps; set cp_solved flag.
@@ -1663,13 +1907,12 @@ void mvgstudy::solve_cp_system()
 	m = length(effects)
 	k = cols(Y_data)
 
-	CP_stack = J(m+1, k*k, .)
+	CP_stack = J(m, k*k, .)
 	for (v = 1; v <= k; v++) {
 		for (vp = 1; vp <= k; vp++) {
 			idx = (v-1)*k + vp
-			CP_stack[1, idx] = asarray(cpcache, "")[v, vp]
 			for (i = 1; i <= m; i++) {
-				CP_stack[i+1, idx] = asarray(cpcache, effects[i])[v, vp]
+				CP_stack[i, idx] = asarray(cpcache, effects[i])[v, vp]
 			}
 		}
 	}
@@ -1691,7 +1934,7 @@ void mvgstudy::solve_cp_system()
 		for (v = 1; v <= k; v++) {
 			for (vp = 1; vp <= k; vp++) {
 				idx = (v-1)*k + vp
-				comp_mat[v, vp] = X_all[i+1, idx]
+				comp_mat[v, vp] = X_all[i, idx]
 			}
 		}
 		asarray(covcomps, "emcp" + strofreal(i), comp_mat)
@@ -1750,15 +1993,6 @@ real rowvector mvgstudy::_find_facet_cols_in_key(string rowvector flat_b,
 	return(cidx)
 }
 
-// Return number of observed cells for an effect (using canonical flat key).
-real scalar mvgstudy::_ncells(string scalar effect)
-{
-	string scalar fkey
-	fkey = _flat_key(effect)
-	_cache_cellmeans(fkey)
-	return(rows(asarray(cmcache, fkey)))
-}
-
 // Return only the means columns from a cmcache entry (strips facet index columns).
 real matrix mvgstudy::_get_means_only(string scalar key)
 {
@@ -1774,28 +2008,45 @@ real matrix mvgstudy::_get_means_only(string scalar key)
 // (5) Phase 10: Bootstrap CIs
 
 // General multi-facet bootstrap (Li 2023: boot-p, boot-i, boot-pi, etc.).
-// Returns the parent facets of fac if it appears on the LHS of any nested effect ("|").
-// E.g., effects={"p","h|p","i|h|p"}: _nesting_parents("h",...) = {"p"}, "i"→{"h","p"}, "p"→{}.
+// Returns the parent facets of fac: the facets right of the "|" of every term
+// whose nested part is exactly fac ("fac|..."), excluding any facet that fac
+// is crossed with in a "#"-only term.  v1.5.2 (S30): a facet that is merely
+// crossed inside a nested term ("p" in "p#i|h") is not nested; up to 1.5.1 it
+// was, so the default bootstrap of D4 (p h i|h p#h p#i|h) resampled persons
+// within h.
+// E.g., effects={"p","h|p","i|h|p"}: _nesting_parents("h",...) = {"p"}, "i"->{"h","p"}, "p"->{}.
 string rowvector mvgstudy::_nesting_parents(string scalar    fac,
                                              string rowvector effects_in)
 {
-	real scalar      ei, pipe_pos
+	real scalar      ei, pipe_pos, k
 	string scalar    eff, lhs_str, rhs_str
-	string rowvector lhs_facs, rhs_facs, parent_facs
+	string rowvector lhs_facs, rhs_facs, parent_facs, crossed, keep
 
 	parent_facs = J(1, 0, "")
+	crossed     = J(1, 0, "")
 
 	for (ei = 1; ei <= length(effects_in); ei++) {
 		eff      = effects_in[ei]
 		pipe_pos = strpos(eff, "|")
-		if (pipe_pos == 0) continue
+		if (pipe_pos == 0) {
+			lhs_facs = tokens(subinstr(eff, "#", " "))
+			if (sum(lhs_facs :== fac) > 0) crossed = (crossed, lhs_facs)
+			continue
+		}
 
 		lhs_str  = substr(eff, 1, pipe_pos - 1)
 		rhs_str  = substr(eff, pipe_pos + 1, .)
 		lhs_facs = tokens(subinstr(lhs_str, "#", " "))
 		rhs_facs = tokens(subinstr(subinstr(rhs_str, "|", " "), "#", " "))
 
-		if (sum(lhs_facs :== fac) > 0) parent_facs = (parent_facs, rhs_facs)
+		if (length(lhs_facs) == 1 & lhs_facs[1] == fac) parent_facs = (parent_facs, rhs_facs)
+	}
+	if (length(parent_facs) > 0 & length(crossed) > 0) {
+		keep = J(1, 0, "")
+		for (k = 1; k <= length(parent_facs); k++) {
+			if (sum(crossed :== parent_facs[k]) == 0) keep = (keep, parent_facs[k])
+		}
+		parent_facs = keep
 	}
 
 	if (length(parent_facs) > 0) parent_facs = uniqrows(parent_facs')'
@@ -1806,7 +2057,7 @@ string rowvector mvgstudy::_nesting_parents(string scalar    fac,
 // bootunit_facs: string rowvector of facet names to resample simultaneously.
 // For top-level (non-nested) bootunit: global Cartesian-product resampling (Phase 10a/b).
 // For nested bootunit (single facet): within-parent-group resampling (Phase 10c).
-// BCa jackknife: at bootunit level (non-nested) or first-parent level (nested).
+// BCa jackknife: at bootunit level (non-nested) or parent combinations (nested).
 void mvgstudy::run_bootstrap(real scalar       B,
                               real scalar       ci_alpha,
                               string rowvector  bootunit_facs)
@@ -1816,7 +2067,7 @@ void mvgstudy::run_bootstrap(real scalar       B,
 	real scalar     uses_cp, n_boot_failed, n_jack_failed
 	real colvector  sel, match_vec
 	real matrix     Y_boot, Z_boot, Z_rows, emcp_b, boot_mat, jack_mat
-	real vector     bu_cols, bu_n, bu_strides, jack_fl, b_idx
+	real vector     bu_cols, bu_n, bu_strides, b_idx
 	class mvgstudy  scalar tmp
 	string scalar   eff_name
 	transmorphic    uniq_store, sv_store
@@ -1882,16 +2133,27 @@ void mvgstudy::run_bootstrap(real scalar       B,
 			_pc_rv        = parent_cols_nested'
 			parent_combos = uniqrows(Z_data[., _pc_rv])
 		}
-		// Jackknife at first parent level (immediate nesting context)
+		// v1.5.2 (S23): jackknife over parent combinations (all nesting
+		// parents jointly), the groups within which children are resampled.
+		// Up to 1.5.1 it deleted levels of the alphabetically first parent.
 		jack_col_idx = parent_cols_nested[1]
-		jack_uniq_c  = uniqrows(Z_data[., jack_col_idx])
-		n_jack_reps  = rows(jack_uniq_c)
+		n_jack_reps  = rows(parent_combos)
 	}
 	else {
-		// Non-nested: jackknife at bootunit level (existing behavior)
+		// Non-nested: jackknife at bootunit level.
+		// v1.5.2 (S34): with several bootunit facets (each resampled
+		// independently) delete one level of each facet in turn; rows of the
+		// jackknife store are grouped by facet (jack_grp_) and the acceleration
+		// centres the jackknife values within each group.  Up to 1.5.1 only
+		// the first bootunit facet was jackknifed.
 		jack_col_idx = bu_cols[1]
 		jack_uniq_c  = asarray(uniq_store, "1")
-		n_jack_reps  = bu_n[1]
+		n_jack_reps  = sum(bu_n)
+	}
+	if (is_nested_bu) jack_grp_ = J(n_jack_reps, 1, 1)
+	else {
+		jack_grp_ = J(0, 1, .)
+		for (fi = 1; fi <= nbu; fi++) jack_grp_ = jack_grp_ \ J(bu_n[fi], 1, fi)
 	}
 
 	// Strides for Cartesian-product enumeration (used by non-nested path only)
@@ -1986,7 +2248,9 @@ void mvgstudy::run_bootstrap(real scalar       B,
 		tmp.mvgstudy_main_routine()
 
 		// For unbalanced designs: skip rep if K was rank-deficient (avoids mixing estimators)
-		if (uses_cp & !tmp.cp_solved) {
+		// v1.5.2 (S29): a replicate that happens to be balanced uses the
+		// balanced path (cp_solved = 0 by design) and is kept
+		if (uses_cp & !tmp.is_bal & !tmp.cp_solved) {
 			n_boot_failed++
 			continue
 		}
@@ -2011,29 +2275,40 @@ void mvgstudy::run_bootstrap(real scalar       B,
 	}
 
 	//----//
-	// Jackknife for BCa acceleration: leave-one-level-out at jackknife level.
-	// Non-nested bootunit: jackknife at the bootunit facet level (existing behavior).
-	// Nested bootunit: jackknife at the first parent level (captures cluster influence).
+	// Jackknife for BCa acceleration: leave-one-unit-out.
+	// Non-nested bootunit: one level of the (first) bootunit facet.
+	// Nested bootunit: one parent combination (v1.5.2, S23).
+	// Facet-level counts of each replicate are taken from its own rows by
+	// init_inputs_direct (v1.5.2, S24); facetlevels is passed for the API only.
 	//----//
-	jack_fl               = facetlevels
-	jack_fl[jack_col_idx] = n_jack_reps - 1
-
 	if (n_jack_reps < 10) {
-		printf("{err}Warning: BCa jackknife has only %g leave-out units (%s); acceleration estimates are unreliable — check that the nesting direction in the termlist is what you intend (a|b means a nested within b).{smcl}\n",
-		       n_jack_reps, facets[jack_col_idx])
+		printf("{err}Warning: BCa jackknife has only %g leave-out units (%s); acceleration estimates are unreliable; check that the nesting direction in the termlist is what you intend (a|b means a nested within b).{smcl}\n",
+		       n_jack_reps, (is_nested_bu ? "combinations of " + invtokens(bu_parents) : invtokens(bootunit_facs)))
 	}
 
 	for (j_p = 1; j_p <= n_jack_reps; j_p++) {
-		sel    = selectindex(Z_data[., jack_col_idx] :!= jack_uniq_c[j_p])
+		if (is_nested_bu) {
+			match_vec = J(rows(Z_data), 1, 1)
+			for (pi_n = 1; pi_n <= length(bu_parents); pi_n++) {
+				match_vec = match_vec :& (Z_data[., parent_cols_nested[pi_n]] :== parent_combos[j_p, pi_n])
+			}
+			sel = selectindex(!match_vec)
+		}
+		else {
+			// row j_p deletes level (j_p - offset) of bootunit facet jack_grp_[j_p]
+			fi = jack_grp_[j_p]
+			jack_uniq_c = asarray(uniq_store, strofreal(fi))
+			sel = selectindex(Z_data[., bu_cols[fi]] :!= jack_uniq_c[j_p - (fi > 1 ? sum(bu_n[1..fi-1]) : 0)])
+		}
 		Y_boot = Y_data[sel, .]
 		Z_boot = Z_data[sel, .]
 
 		tmp.quiet_ = 1
-		tmp.init_inputs_direct(Y_boot, Z_boot, effects, facets, varlist, jack_fl)
+		tmp.init_inputs_direct(Y_boot, Z_boot, effects, facets, varlist, facetlevels)
 		tmp.mvgstudy_main_routine()
 
 		// Skip jackknife rep if CP failed — jack_mat[j_p,.] stays missing; bca_acceleration handles it
-		if (uses_cp & !tmp.cp_solved) {
+		if (uses_cp & !tmp.is_bal & !tmp.cp_solved) {
 			n_jack_failed++
 		}
 		else {
@@ -2068,18 +2343,49 @@ void mvgstudy::run_bootstrap(real scalar       B,
 	boot_ci_alpha = ci_alpha
 }
 
-// BCa acceleration from jackknife leave-one-cluster-out estimates.
-real scalar mvgstudy::bca_acceleration(real colvector jack_vals)
+// Notes after a bootstrap summary (v1.5.2): replicates with missing values
+// (S28) and quantities whose BCa interval fell back to the percentile
+// interval (S32; counted in bca_nfb_ by bca_ci).
+void mvgstudy::_boot_notes(string scalar what, real scalar minb, real scalar nb,
+                           real scalar minj, real scalar nj)
 {
-	real colvector diffs
-	real scalar    sum2, sum3
+	if (minb < nb | minj < nj) {
+		printf("{text}Note: %s bootstrap summaries use as few as %g of %g bootstrap and %g of %g jackknife\n", what, minb, nb, minj, nj)
+		printf("{text}      replicates (replicates with missing values are left out).{smcl}\n")
+	}
+	if (bca_nfb_ > 0) {
+		printf("{text}Note: %s: the BCa adjustment is unstable (1 - a(z0 + z) <= 0) for %g quantit%s;\n", what, bca_nfb_, (bca_nfb_ == 1 ? "y" : "ies"))
+		printf("{text}      the percentile interval is reported for %s.{smcl}\n", (bca_nfb_ == 1 ? "it" : "them"))
+	}
+}
+
+// BCa acceleration from jackknife leave-one-cluster-out estimates.
+// v1.5.2 (S34): optional grp = group id per jackknife value (one group per
+// independently resampled bootunit facet); values are centred within groups.
+real scalar mvgstudy::bca_acceleration(real colvector jack_vals, | real colvector grp)
+{
+	real colvector diffs, ug, sel
+	real scalar    sum2, sum3, gi
 
 	if (rows(jack_vals) < 2) return(0)
-	diffs = mean(jack_vals) :- jack_vals
+	if (args() < 2 | rows(grp) != rows(jack_vals)) grp = J(rows(jack_vals), 1, 1)
+	diffs = J(rows(jack_vals), 1, .)
+	ug = uniqrows(grp)
+	for (gi = 1; gi <= rows(ug); gi++) {
+		sel = selectindex(grp :== ug[gi])
+		diffs[sel] = mean(jack_vals[sel]) :- jack_vals[sel]
+	}
 	sum2  = sum(diffs :^ 2)
 	sum3  = sum(diffs :^ 3)
 	if (sum2 == 0) return(0)
 	return(sum3 / (6 * sum2^1.5))
+}
+
+// Group ids (jack_grp_) of the non-missing rows of a jackknife column (S34).
+real colvector mvgstudy::_jgrp(real colvector jcol)
+{
+	if (rows(jack_grp_) != rows(jcol)) return(J(sum(jcol :< .), 1, 1))
+	return(select(jack_grp_, jcol :< .))
 }
 
 // BCa confidence interval for one parameter element.
@@ -2096,15 +2402,25 @@ real rowvector mvgstudy::bca_ci(real colvector boot_vals,
 
 	sorted_boot = sort(boot_vals, 1)
 
-	prop_less = mean(boot_vals :< theta_hat)
+	prop_less = _mvg_bca_prop_less(boot_vals, theta_hat)
 	if (prop_less <= 0) prop_less = 1 / (2 * B)
 	if (prop_less >= 1) prop_less = 1 - 1 / (2 * B)
 	z0 = invnormal(prop_less)
 
 	zalpha_lo = invnormal(ci_alpha / 2)
 	zalpha_hi = invnormal(1 - ci_alpha / 2)
-	alpha1    = normal(z0 + (z0 + zalpha_lo) / (1 - a * (z0 + zalpha_lo)))
-	alpha2    = normal(z0 + (z0 + zalpha_hi) / (1 - a * (z0 + zalpha_hi)))
+	// v1.5.2 (S32): when 1 - a(z0 + z) <= 0 at either end the BCa map is
+	// not monotone (the bounds can come out reversed); report the
+	// percentile interval for this quantity and count it for a note.
+	if (1 - a * (z0 + zalpha_lo) <= 0 | 1 - a * (z0 + zalpha_hi) <= 0) {
+		bca_nfb_ = (missing(bca_nfb_) ? 1 : bca_nfb_ + 1)
+		alpha1   = ci_alpha / 2
+		alpha2   = 1 - ci_alpha / 2
+	}
+	else {
+		alpha1 = normal(z0 + (z0 + zalpha_lo) / (1 - a * (z0 + zalpha_lo)))
+		alpha2 = normal(z0 + (z0 + zalpha_hi) / (1 - a * (z0 + zalpha_hi)))
+	}
 
 	if (missing(alpha1) | alpha1 <= 0) alpha1 = 0.001
 	if (alpha1 >= 1)                   alpha1 = 0.999
@@ -2117,6 +2433,39 @@ real rowvector mvgstudy::bca_ci(real colvector boot_vals,
 	return((sorted_boot[k_lo], sorted_boot[k_hi]))
 }
 
+// v1.5.2 (S10): load replicate rep of a G-study bootstrap/jackknife store
+// (original-design numbering emcp1..emcpM) into covcomps for the current
+// design.  Under fix() (aug_w non-empty) each current effect u receives
+// sum_e aug_w[e,u] * component_e, the same augmentation that
+// apply_fixed_facets applied to the point estimate (and that _crr_core
+// applies to mvcrr replicates); without fix() the copy is unchanged.
+void mvgstudy::_ds_rep_covcomps(transmorphic store, real scalar rep,
+                                real scalar k_out)
+{
+	real scalar m, m_orig, u, ei
+	real matrix comps
+
+	m = length(effects)
+	if (rows(aug_w) == 0) {
+		for (ei = 1; ei <= m; ei++) {
+			asarray(covcomps, "emcp" + strofreal(ei),
+			        rowshape(asarray(store, "emcp" + strofreal(ei))[rep, .], k_out))
+		}
+		return
+	}
+	m_orig = rows(aug_w)
+	for (u = 1; u <= m; u++) {
+		comps = J(k_out, k_out, 0)
+		for (ei = 1; ei <= m_orig; ei++) {
+			if (aug_w[ei, u] != 0) {
+				comps = comps + aug_w[ei, u] *
+				        rowshape(asarray(store, "emcp" + strofreal(ei))[rep, .], k_out)
+			}
+		}
+		asarray(covcomps, "emcp" + strofreal(u), comps)
+	}
+}
+
 // Phase 10d: Propagate G-study bootstrap reps through D-study; store BCa summaries
 // per projection variable in dstudy_boot_summary (asarray: varname → (n_rows*3)×4).
 // Must be called after init_dstudyinputs(), mvdstudy_main_routine(), and
@@ -2126,11 +2475,11 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 {
 	real scalar      m, ei, b, k_out, j_p, q_n, n_jack_total, n_rows, n_quant
 	real scalar      rr_q, qq_q, rep_valid, src_c1, src_c2, dst_c1, dst_c2
-	real scalar      theta_hat, a_bca, se_bca, n_proj_cols
-	real matrix      boot_mat, jack_mat, proj_result, bs_mat_v, jk_mat_v, summ
+	real scalar      theta_hat, a_bca, se_bca, n_proj_cols, minb, minj
+	real matrix      proj_result, bs_mat_v, jk_mat_v, summ
 	real matrix      boot_check, jack_check
 	real rowvector   flat_row, ci_bca
-	real colvector   boot_vals, jack_vals
+	real colvector   boot_vals, jack_vals, jack_g
 	string scalar    eff_name, varname
 	transmorphic     orig_covcomps, dstudy_bs_raw, dstudy_jk_raw, loc
 
@@ -2171,11 +2520,7 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 		rep_valid = !missing(boot_check[b, 1])
 		if (!rep_valid) continue
 
-		for (ei = 1; ei <= m; ei++) {
-			eff_name = "emcp" + strofreal(ei)
-			boot_mat = asarray(boot_store, eff_name)
-			asarray(covcomps, eff_name, rowshape(boot_mat[b, .], k_out))
-		}
+		_ds_rep_covcomps(boot_store, b, k_out)
 
 		mvdstudy_main_routine()
 
@@ -2201,11 +2546,7 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 		rep_valid = !missing(jack_check[j_p, 1])
 		if (!rep_valid) continue
 
-		for (ei = 1; ei <= m; ei++) {
-			eff_name = "emcp" + strofreal(ei)
-			jack_mat = asarray(jack_store, eff_name)
-			asarray(covcomps, eff_name, rowshape(jack_mat[j_p, .], k_out))
-		}
+		_ds_rep_covcomps(jack_store, j_p, k_out)
 
 		mvdstudy_main_routine()
 
@@ -2238,6 +2579,9 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 
 	// Compute BCa summary for each projection variable
 	dstudy_boot_summary = asarray_create()
+	minb     = boot_B
+	minj     = n_jack_total
+	bca_nfb_ = 0
 	for (loc = asarray_first(projections); loc != NULL; loc = asarray_next(projections, loc)) {
 		varname     = asarray_key(projections, loc)
 		proj_result = asarray_contents(projections, loc)
@@ -2250,11 +2594,14 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 			qq_q      = mod(q_n - 1, n_quant) + 1
 			theta_hat = proj_result[rr_q, n_proj_cols - n_quant + qq_q]
 
-			boot_vals = select(bs_mat_v[., q_n], !missing(bs_mat_v[., q_n]))
-			jack_vals = select(jk_mat_v[., q_n], !missing(jk_mat_v[., q_n]))
+			boot_vals = select(bs_mat_v[., q_n], bs_mat_v[., q_n] :< .)
+			jack_vals = select(jk_mat_v[., q_n], jk_mat_v[., q_n] :< .)
+			jack_g    = _jgrp(jk_mat_v[., q_n])
+			minb      = min((minb, rows(boot_vals)))
+			minj      = min((minj, rows(jack_vals)))
 
 			se_bca = (rows(boot_vals) > 1 ? sqrt(variance(boot_vals)) : .)
-			a_bca  = (rows(jack_vals) >= 2 ? bca_acceleration(jack_vals) : 0)
+			a_bca  = (rows(jack_vals) >= 2 ? bca_acceleration(jack_vals, jack_g) : 0)
 			if (rows(boot_vals) > 0) {
 				ci_bca = bca_ci(boot_vals, theta_hat, a_bca, ci_alpha_ds)
 			}
@@ -2265,6 +2612,7 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 		}
 		asarray(dstudy_boot_summary, varname, summ)
 	}
+	_boot_notes("D-study", minb, boot_B, minj, n_jack_total)
 }
 
 // Push D-study bootstrap summary to Stata as stata_matname with row/col stripes.
@@ -2317,8 +2665,8 @@ void mvgstudy::push_boot_r_matrix(string scalar eff_name,
 {
 	real scalar     k_out, v_i, vp_i, pair_idx
 	real matrix     emcp_orig, boot_mat, jack_mat, summary
-	real colvector  boot_col, jack_col
-	real scalar     theta_hat, a, se
+	real colvector  boot_col, jack_col, jack_g
+	real scalar     theta_hat, a, se, nb_ok, nj_ok, minb, minj
 	real rowvector  ci
 	string matrix   row_stripe, col_stripe
 
@@ -2327,17 +2675,26 @@ void mvgstudy::push_boot_r_matrix(string scalar eff_name,
 	emcp_orig = asarray(covcomps, eff_name)
 	boot_mat  = asarray(boot_store, eff_name)
 	jack_mat  = asarray(jack_store, eff_name)
+	// replicates not skipped by run_bootstrap (already reported there)
+	nb_ok     = sum(asarray(boot_store, "emcp1")[., 1] :< .)
+	nj_ok     = sum(asarray(jack_store, "emcp1")[., 1] :< .)
+	minb      = nb_ok
+	minj      = nj_ok
+	bca_nfb_  = 0
 
 	pair_idx = 0
 	for (v_i = 1; v_i <= k_out; v_i++) {
 		for (vp_i = 1; vp_i <= k_out; vp_i++) {
 			pair_idx++
 			theta_hat = emcp_orig[v_i, vp_i]
-			boot_col  = select(boot_mat[., pair_idx], !missing(boot_mat[., pair_idx]))
-			jack_col  = select(jack_mat[., pair_idx], !missing(jack_mat[., pair_idx]))
+			boot_col  = select(boot_mat[., pair_idx], boot_mat[., pair_idx] :< .)
+			jack_col  = select(jack_mat[., pair_idx], jack_mat[., pair_idx] :< .)
+			jack_g    = _jgrp(jack_mat[., pair_idx])
+			minb      = min((minb, rows(boot_col)))
+			minj      = min((minj, rows(jack_col)))
 
 			se = (rows(boot_col) > 1 ? sqrt(variance(boot_col)) : .)
-			a  = bca_acceleration(jack_col)
+			a  = bca_acceleration(jack_col, jack_g)
 			ci = (rows(boot_col) > 0 ? bca_ci(boot_col, theta_hat, a, ci_alpha) : (., .))
 
 			summary[pair_idx, .] = (theta_hat, se, ci)
@@ -2359,6 +2716,7 @@ void mvgstudy::push_boot_r_matrix(string scalar eff_name,
 		}
 	}
 	st_matrixrowstripe(stata_matname, row_stripe)
+	_boot_notes("component " + eff_name, minb, nb_ok, minj, nj_ok)
 }
 
 // Phase 11: Fixed-facet D-study augmentation.
@@ -2464,11 +2822,13 @@ void mvgstudy::apply_fixed_facets(string scalar      obj_name,
 			continue
 		}
 
-		target_name = invtokens(remaining_tokens, "#")
+		// v1.5.2 (S13): match the target by facet set, not by string, so
+		// that token order ("p#i" vs "i#p") does not matter.
+		target_name = invtokens(sort(remaining_tokens', 1)')
 
 		target_ei = 0
 		for (ej = 1; ej <= m; ej++) {
-			if (effects[ej] == target_name) {
+			if (invtokens(_crr_facet_set(effects[ej])) == target_name) {
 				target_ei = ej
 				break
 			}
@@ -2632,7 +2992,7 @@ void mvgstudy::_crr_setup(string scalar obj,
                           real scalar sr_mode, real scalar sr_nl)
 {
 	real scalar      m, ei, e2, fi, fk, found, nran, u, m_orig
-	string rowvector ranfac, fs
+	string rowvector ranfac, fs, zfacs
 	real rowvector   ran_n
 	string scalar    missing_list
 	real matrix      aw, invP
@@ -2642,10 +3002,13 @@ void mvgstudy::_crr_setup(string scalar obj,
 	crr_sr    = sr_mode
 	crr_isbal = is_bal
 
-	// Object facet column in Z_data (for pwmeans)
+	// Object facet column in Z_data (for pwmeans).  Z_data keeps the original
+	// facet columns, so under fix() (aug_w non-empty, facets reduced) the
+	// column is looked up in orig_facets (v1.5.2, S26).
 	crr_objcol = 0
-	for (fk = 1; fk <= length(facets); fk++) {
-		if (facets[fk] == obj) crr_objcol = fk
+	zfacs      = (rows(aug_w) == 0 ? facets : orig_facets)
+	for (fk = 1; fk <= length(zfacs); fk++) {
+		if (zfacs[fk] == obj) crr_objcol = fk
 	}
 	if (crr_objcol == 0) {
 		errprintf("mvcrr: object(%s) is not a facet of the design\n", obj)
@@ -2728,7 +3091,9 @@ void mvgstudy::_crr_setup(string scalar obj,
 				}
 			}
 		}
-		crr_deps = (nran > 0 ? exp(sum(ln(ran_n))) : 1)
+		// v1.5.2 (S16): plain product (exp(sum(ln())) is not an exact integer)
+		crr_deps = 1
+		for (fk = 1; fk <= nran; fk++) crr_deps = crr_deps * ran_n[fk]
 		crr_srnl = .
 		// Union effect of every ordered pair (derivation II.2)
 		crr_pair = J(m, m, 0)
@@ -2820,7 +3185,7 @@ real rowvector mvgstudy::_crr_core(real matrix raw, real rowvector means,
                                    real scalar sr_rho)
 {
 	real scalar    k, m_orig, m, ei, e2, u, ai, ji, pvi, i, fl
-	real scalar    Abar, Jbar, mupi, sigmae, ntrunc, tr_person, ub, psdfix
+	real scalar    Abar, Jbar, mupi, sigmae, ntrunc, tr_person, ub, psdfix, crtol
 	real scalar    num_zc, VO_zc, pen_zc, err_zc, den_zc, lam_zc, erho2_zc, crr_zc
 	real scalar    beta, num_o, VO_o, err_o, den_o, lam_o, crr_o, erho2_o, dbeta
 	real scalar    Chat, varC, num_bc, lam_bc, crr_bc, nuse, nerr, r, a, b
@@ -2857,14 +3222,22 @@ real rowvector mvgstudy::_crr_core(real matrix raw, real rowvector means,
 	}
 
 	// --- Truncation: zc (diagonals only) and orth (row/col zeroing + PSD) ---
+	// v1.5.2 (S33): a variance counts as negative only below -crtol
+	// (crtol = 1e-12 x the largest absolute variance in use), so rounding noise
+	// of either sign around zero neither truncates nor changes r(trunc).
 	ntrunc    = 0
 	tr_person = 0
 	psdfix    = 0
+	crtol     = 0
+	for (u = 1; u <= (crr_sr ? 1 : m); u++) {
+		crtol = max((crtol, max(abs(diagonal(Ast[(3*u-2)..(3*u), .])))))
+	}
+	crtol = 1e-12 * crtol
 	for (u = 1; u <= (crr_sr ? 1 : m); u++) {
 		A = Ast[(3*u-2)..(3*u), .]
 		D = diag((A[1,1], A[2,2], A[3,3]))
 		for (i = 1; i <= 3; i++) {
-			if (A[i, i] < 0) {
+			if (A[i, i] < -crtol) {
 				if (crr_use[u]) {
 					ntrunc++
 					if (u == crr_oi & i < 3) tr_person++
@@ -3147,10 +3520,10 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
                                   real scalar s3, real scalar ci_alpha,
                                   string scalar table_name, | real scalar bc)
 {
-	real scalar      k, m_orig, b, j_p, q, n_jack, se, a, ei, nq
+	real scalar      k, m_orig, b, j_p, q, n_jack, se, a, ei, nq, minb, minj
 	real rowvector   th_full, res, ci, means_full, mrow, qidx
 	real matrix      raw, bs, jk, summ, bmeans, jmeans, sm
-	real colvector   bvals, jvals
+	real colvector   bvals, jvals, jgrp
 	string matrix    rstripe, cstripe
 	string colvector rnames
 	transmorphic     src
@@ -3219,12 +3592,18 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	}
 
 	// BCa summary per quantity
-	summ = J(nq, 4, .)
+	summ     = J(nq, 4, .)
+	minb     = boot_B
+	minj     = n_jack
+	bca_nfb_ = 0
 	for (q = 1; q <= nq; q++) {
-		bvals = select(bs[., q], !missing(bs[., q]))
-		jvals = select(jk[., q], !missing(jk[., q]))
+		bvals = select(bs[., q], bs[., q] :< .)
+		jvals = select(jk[., q], jk[., q] :< .)
+		jgrp  = _jgrp(jk[., q])
+		minb  = min((minb, rows(bvals)))
+		minj  = min((minj, rows(jvals)))
 		se = (rows(bvals) > 1 ? sqrt(variance(bvals)) : .)
-		a  = (rows(jvals) >= 2 ? bca_acceleration(jvals) : 0)
+		a  = (rows(jvals) >= 2 ? bca_acceleration(jvals, jgrp) : 0)
 		if (rows(bvals) > 0 & !missing(th_full[q])) {
 			ci = bca_ci(bvals, th_full[q], a, ci_alpha)
 		}
@@ -3244,6 +3623,7 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	cstripe[., 2] = ("estimate" \ "se" \ "ci_lo" \ "ci_hi")
 	st_matrixrowstripe(table_name, rstripe)
 	st_matrixcolstripe(table_name, cstripe)
+	_boot_notes("CRR", minb, boot_B, minj, n_jack)
 }
 
 // Single-replication mode (one-effect G study: one row per object, no lesson
@@ -3284,14 +3664,15 @@ void mvgstudy::compute_crr_sr(real scalar nu0, real scalar nu1,
 	ji    = crr_idx[2]
 	pvi   = crr_idx[3]
 
-	// Per-object counts from the dataset in memory
-	if (st_nobs() != rows(Y_data)) {
-		errprintf("mvcrr: observations in memory (%g) differ from the mvgstudy estimation sample (%g); re-run mvgstudy on the current data\n",
-		          st_nobs(), rows(Y_data))
-		exit(198)
+	// Per-object counts, read from exactly the observations of the mvgstudy
+	// estimation sample (v1.5.2, S27; the wrapper has checked that the data
+	// in memory are unchanged since mvgstudy)
+	if (rows(est_obs) != rows(Y_data) | max(est_obs) > st_nobs()) {
+		errprintf("mvcrr: the mvgstudy estimation sample is not available in the data in memory; re-run mvgstudy\n")
+		exit(459)
 	}
-	n0 = st_data(., n0name)
-	n1 = st_data(., n1name)
+	n0 = st_data(est_obs, n0name)
+	n1 = st_data(est_obs, n1name)
 	if (missing(n0) > 0 | missing(n1) > 0 | min(n0) <= 0 | min(n1) <= 0) {
 		errprintf("mvcrr: n0var()/n1var() must be positive and nonmissing for every object\n")
 		exit(198)

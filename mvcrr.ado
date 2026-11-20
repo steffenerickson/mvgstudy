@@ -1,8 +1,7 @@
 //----------------------------------------------------------------------------//
-*! mvcrr  version 1.5.1  27aug2026
-*! v1.5.1: panel = CRR_zc, delta_beta, CRR, Jbar, Abar; r(crr)/r(lambda) are the
-*!  covariance-inclusive values; CRR_bc deprecated (biascorrect).
-*!  Requires Stata 19.  History: CHANGELOG.md.
+*! mvcrr  version 1.5.2  20nov2026
+*! v1.5.2: exact r(d_eps); fix()/nfacet() validation; fix() targets matched by
+*!  facet set.  Requires Stata 19.  History: CHANGELOG.md.
 //----------------------------------------------------------------------------//
 
 //----------------------------------------------------------------------------//
@@ -36,7 +35,7 @@ program mvcrr, rclass
 	// returns the Wishart bias-corrected CRR_bc / lambda_bc / varC.
 	local bc = ("`biascorrect'" != "")
 
-	tempname _nv CMP COV ERR SVM CRT _fixed_ns _nf_ns
+	tempname _nv CMP COV ERR SVM CRT _fixed_ns _nf_ns _deps
 	// 25 result slots, in the order of the Mata core's return layout
 	tempname C_crr C_ab C_lam C_er C_se C_tr C_ub C_db C_cro C_lo C_crb C_lb ///
 	         C_ero C_psd C_beta C_jb C_mp C_vz C_vo C_ez C_eo C_vc C_nz C_no C_nb
@@ -114,8 +113,16 @@ program mvcrr, rclass
 				di as error "mvcrr: fix() facet '`_fn'' is the object of measurement; cannot fix the object"
 				exit 198
 			}
+			if `:list _fn in fixed_names' {
+				di as error "mvcrr: facet '`_fn'' given more than once in fix()"
+				exit 198
+			}
 			capture confirm integer number `_fv'
-			if _rc | `_fv' <= 0 {
+			if _rc {
+				di as error "mvcrr: fix() values must be positive integers (got '`_fv'' for facet '`_fn'')"
+				exit 198
+			}
+			if `_fv' <= 0 {
 				di as error "mvcrr: fix() values must be positive integers (got '`_fv'' for facet '`_fn'')"
 				exit 198
 			}
@@ -203,7 +210,11 @@ program mvcrr, rclass
 					exit 198
 				}
 				capture confirm integer number `_fv'
-				if _rc | `_fv' <= 0 {
+				if _rc {
+					di as error "mvcrr: nfacet() values must be positive integers (got '`_fv'' for facet '`_fn'')"
+					exit 198
+				}
+				if `_fv' <= 0 {
 					di as error "mvcrr: nfacet() values must be positive integers (got '`_fv'' for facet '`_fn'')"
 					exit 198
 				}
@@ -301,6 +312,23 @@ program mvcrr, rclass
 		}
 		confirm numeric variable `n0var'
 		confirm numeric variable `n1var'
+		// n0var()/n1var() are read from the mvgstudy estimation-sample rows;
+		// the data must be unchanged (same observations, order, values) (v1.5.2)
+		mata: st_local("_sigvars", c.est_sigvars)
+		mata: st_local("_sig0", c.est_sig)
+		capture qui _datasignature `_sigvars', fast
+		local _sigok = (_rc == 0 & `"`r(datasignature)'"' == `"`_sig0'"')
+		// the signature does not see the sort order: also require the
+		// estimation rows to hold the same outcome and facet values
+		if `_sigok' {
+			mata: st_local("_sigok", strofreal(max(c.est_obs) <= st_nobs() ? ///
+				(st_data(c.est_obs, c.varlist) == c.Y_data & ///
+				 st_data(c.est_obs, c.est_facvars) == c.est_Z) : 0))
+		}
+		if !`_sigok' {
+			di as error "mvcrr: the data in memory have changed since mvgstudy (observations, sort order or values); re-run mvgstudy"
+			exit 459
+		}
 		if ("`rho_lp'" == "") local rho_lp 1
 		capture confirm number `rho_lp'
 		if _rc {
@@ -380,7 +408,10 @@ program mvcrr, rclass
 			mata: st_local("_crr_nfres", invtokens(c.crr_facets :+ " " :+ strofreal(c.crr_facetn)))
 			local nf_str "`_crr_nfres'"
 		}
-		mata: st_local("_crr_deps", strofreal(c.crr_deps))
+		// d(eps): exact product, returned through a scalar (v1.5.2); the local
+		// is for display only
+		mata: st_numscalar("`_deps'", c.crr_deps)
+		mata: st_local("_crr_deps", strofreal(c.crr_deps, "%20.0g"))
 
 		//---//
 		// Display
@@ -530,7 +561,7 @@ program mvcrr, rclass
 	return scalar erho2_orth  = scalar(`C_ero')
 	return scalar mupi        = scalar(`C_mp')
 	return scalar sigmae      = scalar(`C_se')
-	return scalar d_eps       = `_crr_deps'
+	return scalar d_eps       = scalar(`_deps')
 	return scalar n_obj       = `n_obj'
 	return scalar pwmeans     = `pw'
 	return scalar trunc       = scalar(`C_tr')
