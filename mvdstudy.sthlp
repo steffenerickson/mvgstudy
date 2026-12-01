@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.2  20nov2026}{...}
+{* *! version 1.6.0  01dec2026}{...}
 {viewerdialog mvdstudy "dialog _mvdstudy"}{...}
 {viewerjumpto "Syntax" "mvdstudy##syntax"}{...}
 {viewerjumpto "Description" "mvdstudy##description"}{...}
@@ -59,6 +59,8 @@
 {bf:Sweep mode} ({opt facetnum()}): projects reliability over a range of facet-level counts specified by the user. Returns one row per combination of facet counts.{p_end}
 
 {pstd}{bf:Note on unbalanced nested designs.} In a nested design where the number of nested levels varies (e.g., a different number of items per task), {opt current} mode uses {it:max(levels per nesting group)} for the nested facet, whether the nested levels are numbered within each parent or uniquely across parents (see {help mvgstudy##description:mvgstudy}). For example, with tasks containing 4, 5, and 7 items, {opt current} reports Eρ² as if every task had 7 items. Users wanting reliability at the {it:mean} observed number of items should switch to {opt facetnum()} sweep mode and pass the mean explicitly.{p_end}
+
+{pstd}{bf:Note on missing(pairwise).} After {cmd:mvgstudy, missing(pairwise)}, {opt current} mode uses the facet levels of the G-study estimation sample, that is, of the rows on which at least one outcome is observed.{p_end}
 
 {pstd}{cmd:mvdstudy} requires the internal Mata object {cmd:c} created by {cmd:mvgstudy}. It persists across calls, so multiple D-studies (e.g., relative then absolute, or several sweep ranges) can be run without repeating the G-study. After all D-studies are complete, release the object with:{p_end}
 

@@ -4,7 +4,7 @@ d
 d mvgstudy performs multivariate generalizability (G) studies,
 d mvdstudy performs decision (D) studies, and mvcrr computes
 d projected construct-relevant reliability (any design; covariance-
-d inclusive reporting panel).
+d inclusive reporting panel). Version 1.6.0.
 d
 d Requires: Stata version 19
 d

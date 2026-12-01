@@ -1,7 +1,7 @@
 //----------------------------------------------------------------------------//
-*! mvgstudy  version 1.5.2  01dec2026
-*! v1.5.2: input validation, nested-ID coding, df <= 0 handling, notes, D-study
-*!  and bootstrap fixes.  Requires Stata 19.  History: CHANGELOG.md.
+*! mvgstudy  version 1.6.0  01dec2026
+*! v1.6.0: analogous TP terms for unbalanced designs; missing(listwise|pairwise).
+*!  Requires Stata 19.  History: CHANGELOG.md.
 //----------------------------------------------------------------------------//
 
 program mvgstudy, rclass
@@ -23,10 +23,20 @@ end
 
 program _mvgstudy_run, rclass
 	version 19
-	syntax anything [if] [in] [, Bootstrap REPs(integer 1000) CI_level(integer 95) SEED(string) BOOTunit(string)]
+	syntax anything [if] [in] [, Bootstrap REPs(integer 1000) CI_level(integer 95) SEED(string) BOOTunit(string) MISSing(string)]
+
+	// v1.6.0: missing-data rule (SPEC_16 §1)
+	local missing = strlower(strtrim(`"`missing'"'))
+	if `"`missing'"' == "" local missing "listwise"
+	else if strpos("listwise", `"`missing'"') == 1 local missing "listwise"
+	else if strpos("pairwise", `"`missing'"') == 1 local missing "pairwise"
+	else {
+		di as error "mvgstudy: missing() must be listwise or pairwise"
+		exit 198
+	}
 
 	marksample touse
-	tempname facetlevels df_mat P_mat _cp_slvd _mind _ndup
+	tempname facetlevels df_mat P_mat _cp_slvd _mind _ndup _npair _pmeth _dfo _npsd
 
 	//---//
 	// Validate input
@@ -56,12 +66,21 @@ program _mvgstudy_run, rclass
 	mata st_local("facets", invtokens(uniqrows(tokens(subinstr(subinstr(invtokens(st_local("effects")),"|"," "), "#"," "))')'))
 
 	//---//
-	// Estimation sample: rows with a missing outcome are excluded before
-	// facet levels, balance and codes are determined (v1.5.2)
+	// Estimation sample: rows with a missing outcome (listwise) or with every
+	// outcome missing (pairwise, v1.6.0) are excluded before facet levels,
+	// balance and codes are determined (v1.5.2)
 	//---//
 	qui count if `touse'
 	local _n_ifin = r(N)
-	markout `touse' `varlist'
+	if "`missing'" == "listwise" {
+		markout `touse' `varlist'
+	}
+	else {
+		tempvar _nmiss
+		qui egen `_nmiss' = rowmiss(`varlist') if `touse'
+		local _k : word count `varlist'
+		qui replace `touse' = 0 if `_nmiss' == `_k'
+	}
 	qui count if `touse'
 	local _n_est = r(N)
 	if `_n_est' == 0 {
@@ -69,6 +88,15 @@ program _mvgstudy_run, rclass
 		exit 2000
 	}
 	local _n_excl = `_n_ifin' - `_n_est'
+	if "`missing'" == "pairwise" {
+		foreach v of local varlist {
+			qui count if `touse' & !missing(`v')
+			if r(N) == 0 {
+				di as error "mvgstudy: outcome `v' has no observations in the estimation sample"
+				exit 2000
+			}
+		}
+	}
 
 	// Facet variables: numeric and nonmissing in the estimation sample
 	foreach facet of local facets {
@@ -89,7 +117,12 @@ program _mvgstudy_run, rclass
 		}
 	}
 	if `_n_excl' > 0 {
-		di as text "(note: `_n_excl' observation(s) excluded because of missing values in the outcome variables)"
+		if "`missing'" == "listwise" {
+			di as text "(note: `_n_excl' observation(s) excluded because of missing values in the outcome variables)"
+		}
+		else {
+			di as text "(note: `_n_excl' observation(s) excluded because all outcome variables are missing)"
+		}
 	}
 
 	foreach facet of local facets {
@@ -109,6 +142,7 @@ program _mvgstudy_run, rclass
 		di as error "  each cell may appear only once (replicates within cells are not supported)"
 		exit 459
 	}
+	mata c.missing_rule = st_local("missing")
 	mata c.init_inputs_direct(Y, Z, tokens(st_local("effects")), tokens(st_local("facets")), tokens(st_local("varlist")), st_matrix("`facetlevels'"))
 	mata c.est_Z = Z
 	mata mata drop Y Z
@@ -132,6 +166,11 @@ program _mvgstudy_run, rclass
 	}
 	mata st_matrix("`df_mat'",c.df)
 	mata st_matrix("`P_mat'",c.P)
+	mata st_matrix("`_npair'", c.n_pair)
+	mata st_matrix("`_pmeth'", c.pair_method)
+	mata st_numscalar("`_npsd'", c.npsd)
+	mata st_local("_method", c.method_)
+	if "`missing'" == "pairwise" mata st_matrix("`_dfo'", c.df_outcome)
 
 	//---//
 	// Results
@@ -155,9 +194,29 @@ program _mvgstudy_run, rclass
 		           " this is expected for near-zero components in unbalanced designs;" ///
 		           " see Brennan 2001, Ch. 3)"
 	}
+	// v1.6.0 (SPEC_16 §6)
+	if scalar(`_npsd') > 0 {
+		di as text "(note: `=scalar(`_npsd')' component matrix/matrices are not positive semidefinite;" ///
+		           " this is expected for near-zero components and under pairwise estimation)"
+	}
 
 	return matrix P = `P_mat'
 	return matrix df = `df_mat'
+	// v1.6.0 (SPEC_16 §5)
+	matrix rownames `_npair' = `names'
+	matrix colnames `_npair' = `names'
+	matrix rownames `_pmeth' = `names'
+	matrix colnames `_pmeth' = `names'
+	return matrix n_pair = `_npair'
+	return matrix pair_method = `_pmeth'
+	if "`missing'" == "pairwise" {
+		matrix colnames `_dfo' = `names'
+		return matrix df_outcome = `_dfo'
+	}
+	return scalar N = `_n_est'
+	return scalar npsd = scalar(`_npsd')
+	return local missing `missing'
+	return local method `_method'
 	return local varlist `varlist'
 	return local effects `effects'
 	mata: st_numscalar("`_cp_slvd'", c.cp_solved)

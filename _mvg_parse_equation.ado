@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------------//
-*! _mvg_parse_equation  version 1.5.2  20nov2026
+*! _mvg_parse_equation  version 1.6.0  01dec2026
 *! v1.5.2: "=" accepted with or without spaces.  Requires Stata 19.  History: CHANGELOG.md.
 *! Private helper for mvgstudy: splits (varlist = termlist) into r(vars), r(effects).
 //----------------------------------------------------------------------------//

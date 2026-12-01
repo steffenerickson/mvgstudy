@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.2  20nov2026}{...}
+{* *! version 1.6.0  01dec2026}{...}
 {viewerdialog mvgstudy "dialog _mvgstudy"}{...}
 {viewerjumpto "Syntax" "mvgstudy##syntax"}{...}
 {viewerjumpto "Description" "mvgstudy##description"}{...}
@@ -28,6 +28,8 @@
 {synoptset 24 tabbed}{...}
 {synopthdr}
 {synoptline}
+{syntab:Missing outcomes}
+{synopt:{opt miss:ing(rule)}}{cmd:listwise} (the default) or {cmd:pairwise}; see {help mvgstudy##unbalanced:Unbalanced designs and missing outcomes}{p_end}
 {syntab:Bootstrap}
 {synopt:{opt b:ootstrap}}activate bootstrap standard errors and BCa confidence intervals{p_end}
 {synopt:{opt reps(#)}}number of bootstrap replications; default is {cmd:reps(1000)}{p_end}
@@ -68,11 +70,11 @@ o The {cmd:=} may be written with or without surrounding spaces.
 
 {pstd}For {bf:balanced designs}, the command uses the SSCP-based method-of-moments estimator derived from a MANOVA decomposition (Brennan, 2001, Ch. 9). {p_end}
 
-{pstd}For {bf:unbalanced designs} (empty cells), the command uses the CP-terms method of Brennan (2001, Sec. 11.1.3) in a centred form. This is a method-of-moments estimator that constructs a linear system from cross-product matrices of cell means (CP matrices) and a coefficient matrix (K) derived from cell counts. Each CP matrix is centred at the unweighted mean of its own cell means, and K is derived for the centred terms, so the estimates do not change when a constant is added to an outcome (Brennan's uncentred terms are unbiased but their sampling variance grows with the square of the outcome mean). The system is solved exactly — no harmonic-mean approximation is made. The estimates are unbiased, though they carry higher sampling variance than balanced-design estimates; for balanced data the centred CP solution equals the balanced estimates. {p_end}
+{pstd}For {bf:unbalanced designs} (empty cells), the command uses the analogous TP-terms method (Henderson's Method 1; Brennan, 2001, Sec. 11.1.2). This is a method-of-moments estimator that constructs a linear system from count-weighted sums of squares and cross-products of cell means about the grand mean (TP terms) and a coefficient matrix (K) derived from cell counts. The system is solved exactly — no harmonic-mean approximation is made. The estimates are unbiased and do not change when a constant is added to an outcome, though they carry higher sampling variance than balanced-design estimates; for balanced data the TP solution equals the balanced estimates. Versions before 1.6.0 used CP terms; see {help mvgstudy##unbalanced:Unbalanced designs and missing outcomes}. {p_end}
 
 {pstd}When {depvarlist} contains multiple variables, the command returns covariance component matrices (EMCP matrices) for each effect in {it:termlist}. When {depvarlist} contains one variable, the returned matrices are 1×1 and contain the corresponding variance components. {p_end}
 
-{pstd}{bf:Missing outcome values:} Rows with any missing value in {depvarlist} are excluded before estimation, for balanced and unbalanced designs alike, and a note reports how many were excluded. Facet levels, the balance check, the degrees of freedom and the cell counts are all determined on the remaining rows, so a facet level whose every row has a missing outcome is not counted. {p_end}
+{pstd}{bf:Missing outcome values:} By default ({cmd:missing(listwise)}) rows with any missing value in {depvarlist} are excluded before estimation, for balanced and unbalanced designs alike, and a note reports how many were excluded; with {cmd:missing(pairwise)} only rows on which every outcome is missing are excluded. Facet levels, the balance check, the degrees of freedom and the cell counts are all determined on the remaining rows, so a facet level whose every row has a missing outcome is not counted. {p_end}
 
 {pstd}{bf:Data requirements.} Each facet in {it:termlist} must be a numeric variable (a string facet exits with error code 109; use {helpb encode}) with no missing values in the estimation sample (error code 416). Each combination of the facet variables may occur only once: the residual is the facet-crossing cell, and replicate observations within a cell are not supported (error code 459).{p_end}
 
@@ -81,6 +83,19 @@ o The {cmd:=} may be written with or without surrounding spaces.
 
 {marker options}{...}
 {title:Options}
+
+{dlgtab:Missing outcomes}
+
+{phang}
+{opt missing(rule)} sets how rows with missing outcome values are used.
+{cmd:missing(listwise)}, the default, drops every row on which any outcome is
+missing, so all outcomes share one estimation sample (as in earlier versions).
+{cmd:missing(pairwise)} drops only rows on which every outcome is missing; each
+variance is then estimated from the rows where that outcome is observed, and
+each covariance from the rows of its two outcomes (see
+{help mvgstudy##unbalanced:Unbalanced designs and missing outcomes}).  With
+one outcome, or when all outcomes are observed on the same rows, the two rules
+give the same result.  {cmd:missing(l)} and {cmd:missing(p)} are accepted.
 
 {dlgtab:Bootstrap}
 
@@ -117,7 +132,7 @@ o The {cmd:=} may be written with or without surrounding spaces.
 
 {pstd}{bf:BCa intervals.} The bootstrap uses bias-corrected accelerated (BCa) confidence intervals (Efron & Tibshirani, 1993, Ch. 14). The bias-correction term z0 is estimated from the proportion of bootstrap replicates below the point estimate, with replicates equal to it (within a relative tolerance of 1e-12) counted as one half, so that a replicate reproducing the point estimate up to rounding does not shift the interval. When the BCa adjustment is unstable for a quantity (1 - a(z0 + z) <= 0 at either end, where the BCa bounds can come out reversed), the percentile interval is reported for that quantity and a note says so. The acceleration term a is estimated from a leave-one-cluster-out jackknife at the {cmd:bootunit()} level; with several bootunit facets, one level of each facet is left out in turn and the jackknife values are centred within each facet. BCa intervals are preferred over percentile intervals because they correct for bias and skewness, which are common for near-zero variance component estimates.{p_end}
 
-{pstd}{bf:Cluster-level resampling.} For each bootstrap replicate, unique values of each bootunit facet are sampled with replacement. All rows matching the sampled facet-level values are selected and their facet-level labels are re-indexed sequentially. For balanced designs this preserves cell structure, so the fast SSCP path is used for all replicates. For unbalanced designs the CP-terms path is used; replicates and jackknife replicates with rank-deficient K matrices are skipped and reported in a note. A replicate that happens to be balanced (for example, one that misses the only incomplete person) uses the balanced path and is kept. Summaries use the replicates with non-missing values; a note reports when fewer than all replicates are usable.{p_end}
+{pstd}{bf:Cluster-level resampling.} For each bootstrap replicate, unique values of each bootunit facet are sampled with replacement. All rows matching the sampled facet-level values are selected and their facet-level labels are re-indexed sequentially. For balanced designs this preserves cell structure, so the fast SSCP path is used for all replicates. For unbalanced designs the TP-terms path is used. Each replicate is estimated with the same {cmd:missing()} rule; a replicate or jackknife replicate is skipped, and reported in a note, when it needs a fallback estimator that the original estimate did not (a rank-deficient system) or cannot be estimated at all (under {cmd:missing(pairwise)}, for example when an outcome is absent from the replicate). An element that is not estimable in the original data is reported as missing in the bootstrap summary. A replicate that happens to be balanced (for example, one that misses the only incomplete person) uses the balanced path and is kept. Summaries use the replicates with non-missing values; a note reports when fewer than all replicates are usable.{p_end}
 
 {pstd}{bf:Nested facets.} A facet {it:f} is nested within the facets to the right of the {cmd:|} of a term whose nested part is exactly {it:f} ({cmd:i|h}, {cmd:i|p#h}); a facet that is only crossed inside a nested term ({cmd:p} in {cmd:p#i|h}) is not nested. When a single bootunit facet is nested within another (e.g., {cmd:bootunit(h)} in a design where items are nested in raters), the command uses within-parent-group resampling: child-facet levels are resampled independently within each combination of parent-facet values. The jackknife for BCa acceleration leaves out one combination of parent-facet values at a time (the groups within which children are resampled); with a single parent this is one parent level.{p_end}
 
@@ -156,13 +171,17 @@ o The {cmd:=} may be written with or without surrounding spaces.
 
 
 {marker unbalanced}{...}
-{title:Unbalanced Designs}
+{title:Unbalanced Designs and Missing Outcomes}
 
-{pstd}When cell sizes vary across conditions, {cmd:mvgstudy} automatically detects the imbalance and applies the (centred) CP-terms estimator of Brennan (2001, Sec. 11.1.3) instead of the balanced SSCP method. No user action is required. {p_end}
+{pstd}When cell sizes vary across conditions, {cmd:mvgstudy} automatically detects the imbalance and applies the analogous TP-terms estimator (Henderson's Method 1; Brennan, 2001, Sec. 11.1.2) instead of the balanced SSCP method. No user action is required. Balanced data use the SSCP (ANOVA) method, which the TP-terms estimator reproduces exactly. {p_end}
 
-{pstd}{bf:Method.} Let α denote a score effect (e.g., person×item interaction) and β range over the effects coarser than α. For each β, the K coefficient K[β,α] equals the sum over β-cells b of the squared sum of cell counts within b for the γ-cells of α, divided by the squared total count in b. The CP matrix for α is the unweighted sum of outer products of the α-cell means. The linear system K × EMCP_stack = CP_stack is solved directly (LU decomposition). {p_end}
+{pstd}{bf:Method.} For each effect β with observed cells b of size n_b and mean vectors ȳ_b, the TP term is T(β) = Σ_b n_b (ȳ_b − ȳ)(ȳ_b − ȳ)', where ȳ is the grand mean. Its expectation is Σ_α K[β,α] Σ(α), with K[β,α] = Σ_(b,a) n_ba²/n_b − Σ_a n_a²/n, where (b,a) runs over the observed cells of the facets of β and α together and n is the number of rows. The m × m system K × EMCP = T is solved for all variance and covariance elements at once (LU decomposition). The estimator is unbiased and invariant to adding a constant to the outcomes. {p_end}
 
-{pstd}{bf:Stability.} If K is rank-deficient, the command falls back to the harmonic-mean approximation and issues a warning ({cmd:r(cp_solved)} = 0). In practice, well-posed designs with reasonable cell sizes solve without difficulty. {p_end}
+{pstd}{bf:Change in version 1.6.0.} Earlier versions used CP terms (Brennan, 2001, Sec. 11.1.3; centred since 1.5.2) for unbalanced data. Both estimators are unbiased; in simulations the TP terms were never meaningfully less precise and reduced the standard deviation of interaction and residual components by up to 65%. Estimates for unbalanced data therefore differ from those of earlier versions (on the package's test designs typically by 0.01-0.03, at most 0.12 for the lowest-level components); balanced results are unchanged. {p_end}
+
+{pstd}{bf:Pairwise.} With {cmd:missing(pairwise)}, outcomes observed on exactly the same rows are estimated together as above (balanced: SSCP; unbalanced: TP terms; balance is decided for each such group). The covariance of two outcomes observed on different rows uses the CP terms of Brennan (2001, Sec. 11.1.3) for two row sets, centred so that the estimator is invariant: for each effect β, over the cells C observed for both outcomes, CP*(β) = Σ_(b∈C) (m_bv − u_v)(m_bw − u_w), with m_bv the mean of outcome v in cell b and u_v the mean of the m_bv. {cmd:r(pair_method)} records the method of every element: 0 SSCP (balanced), 1 TP terms, 2 cross-pattern CP terms, 3 fallback to the listwise estimator on the rows where both outcomes are observed, 4 harmonic-mean approximation. Component matrices assembled this way need not be positive semidefinite; a note reports how many are not ({cmd:r(npsd)}). Facet levels, {cmd:r(df)} and {cmd:r(P)} describe the estimation sample (rows with at least one outcome observed); {cmd:r(df_outcome)} gives the degrees of freedom on each outcome's rows. {p_end}
+
+{pstd}{bf:Stability.} If K is rank-deficient, the command falls back to the harmonic-mean approximation and issues a warning ({cmd:r(cp_solved)} = 0, {cmd:r(method)} = {cmd:harmonic}). Under {cmd:missing(pairwise)}, a rank-deficient cross-pattern system falls back to the listwise estimator on the jointly observed rows (code 3); if two outcomes are never observed on the same row the command stops with error 2000. In practice, well-posed designs with reasonable cell sizes solve without difficulty. {p_end}
 
 {pstd}{bf:Notes.} An unbalanced design is reported with a note giving the number of empty cells of the fully crossed (or, for nested facets, maximally filled) layout.{p_end}
 
@@ -181,15 +200,17 @@ o The {cmd:=} may be written with or without surrounding spaces.
 {col 5}i:h:p{col 14}{cmd:p h|p i|h|p}{col 44}p, h|p, i|h|p (e)
 {col 5}{hline 74}
 
-{pstd}{bf:Validity under random missingness.} Each design was tested with approximately 12% of observations removed at random. Deletion is at the observation level (one row = one person-condition cell), with each row independently flagged for removal with probability 0.12. A minimum of three observations per level of each facet is enforced: any flagged row that would leave a facet level with fewer than three observations is restored. The resulting datasets have approximately 88% of the balanced observations, with unequal cell sizes across all facets. The CP-terms estimator produced non-missing, finite EMCP matrices in all cases across five random seeds. {p_end}
+{pstd}{bf:Validity under random missingness.} Each design was tested with approximately 12% of observations removed at random. Deletion is at the observation level (one row = one person-condition cell), with each row independently flagged for removal with probability 0.12. A minimum of three observations per level of each facet is enforced: any flagged row that would leave a facet level with fewer than three observations is restored. The resulting datasets have approximately 88% of the balanced observations, with unequal cell sizes across all facets. The unbalanced estimator produced non-missing, finite EMCP matrices in all cases across five random seeds. {p_end}
 
-{pstd}{bf:Sensitivity to minimal imbalance.} A separate test removed exactly one observation from a balanced p×i dataset (50 persons × 6 items = 300 observations), leaving one person with five rather than six item scores. This 0.3% reduction in data triggers the CP-terms path and verifies that the estimator gives sensible results even for near-balanced data. Maximum relative deviation from the fully balanced EMCP estimates was less than 5% in all cases. {p_end}
+{pstd}{bf:Sensitivity to minimal imbalance.} A separate test removed exactly one observation from a balanced p×i dataset (50 persons × 6 items = 300 observations), leaving one person with five rather than six item scores. This 0.3% reduction in data triggers the unbalanced (TP-terms) path and verifies that the estimator gives sensible results even for near-balanced data. Maximum relative deviation from the fully balanced EMCP estimates was less than 5% in all cases. {p_end}
 
 
 {marker limitations}{...}
 {title:Known Limitations}
 
-{pstd}{bf:Rank-deficient K matrix.} With extreme imbalance or very sparse cell structures the K coefficient matrix may be rank-deficient. The command falls back to the harmonic-mean approximation automatically and issues a warning; those results may be biased relative to the exact CP-terms solution.{p_end}
+{pstd}{bf:Rank-deficient K matrix.} With extreme imbalance or very sparse cell structures the K coefficient matrix may be rank-deficient. The command falls back to the harmonic-mean approximation automatically and issues a warning; those results may be biased relative to the exact TP-terms solution.{p_end}
+
+{pstd}{bf:Outcomes measured on different facet levels by design.} Designs in which each outcome is measured on its own set of conditions (Brennan's p• × i° designs, for example a different item set per outcome) can be run with {cmd:missing(pairwise)} when the cross-pattern system is of full rank, but the residual covariance is then not identified separately, and the command may stop with error 2000. A dedicated treatment is planned for a later version.{p_end}
 
 {pstd}{bf:Effects with df <= 0.} On the fallback path the degrees of freedom come from observed cell counts and can be zero or negative when facets are confounded (for example, every person rated on a different single item); a facet with one level also gives df = 0. Such an effect has no mean-square matrix and is not estimable: its component, and the component of every effect whose expected-mean-square equation involves it (every effect contained in it), are set to missing, and a note names them.{p_end}
 
@@ -216,9 +237,13 @@ o The {cmd:=} may be written with or without surrounding spaces.
 
 {synoptset 26 tabbed}{...}
 {p2col 5 26 30 2: Scalars}{p_end}
-{synopt:{cmd:r(cp_solved)}}1 if the unbalanced CP-terms system was solved exactly; 0 for balanced designs and for the rank-deficient (harmonic-mean) fallback{p_end}
+{synopt:{cmd:r(N)}}number of rows in the estimation sample{p_end}
+{synopt:{cmd:r(cp_solved)}}1 if the data are unbalanced (for some element) and every element was solved exactly (no harmonic-mean fallback); 0 for balanced data and when the harmonic-mean fallback was used. Superseded by {cmd:r(method)} and {cmd:r(pair_method)}{p_end}
+{synopt:{cmd:r(npsd)}}number of component matrices that are not positive semidefinite{p_end}
 
 {p2col 5 26 30 2: Macros}{p_end}
+{synopt:{cmd:r(missing)}}{cmd:listwise} or {cmd:pairwise}{p_end}
+{synopt:{cmd:r(method)}}{cmd:anova} (balanced), {cmd:TP}, {cmd:harmonic} (fallback), or {cmd:pairwise} (see {cmd:r(pair_method)}){p_end}
 {synopt:{cmd:r(varlist)}}outcome variables, duplicates removed{p_end}
 {synopt:{cmd:r(effects)}}effects in the order of {cmd:r(emcp}{it:i}{cmd:)}: the expanded termlist sorted by length (ties keep the typed order){p_end}
 
@@ -226,6 +251,9 @@ o The {cmd:=} may be written with or without surrounding spaces.
 {synopt:{cmd:r(df)}}degrees of freedom for each effect in {it:termlist}{p_end}
 {synopt:{cmd:r(P)}}upper triangular matrix of EMCP equation coefficients (SSCP path; returned on every path, but not used for the estimates when {cmd:r(cp_solved)} = 1){p_end}
 {synopt:{cmd:r(emcp}{it:i}{cmd:)}}covariance component matrix for the {it:i}th effect of {cmd:r(effects)}{p_end}
+{synopt:{cmd:r(n_pair)}}k × k: number of rows on which both outcomes are observed (diagonal: each outcome's rows){p_end}
+{synopt:{cmd:r(pair_method)}}k × k: method of each element; 0 SSCP, 1 TP terms, 2 cross-pattern CP terms, 3 listwise fallback on the jointly observed rows, 4 harmonic-mean approximation{p_end}
+{synopt:{cmd:r(df_outcome)}}({cmd:missing(pairwise)} only) degrees of freedom of each effect on each outcome's rows{p_end}
 
 {pstd}When {cmd:bootstrap} is specified, {cmd:mvgstudy} additionally stores:{p_end}
 

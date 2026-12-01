@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------------//
-*! mvdstudy  version 1.5.2  20nov2026
+*! mvdstudy  version 1.6.0  01dec2026
 *! v1.5.2: fix() validation and token-set matching, facetnum() by facet name,
 *!  bootstrap with fix(), state restored on error.  Requires Stata 19.  History: CHANGELOG.md.
 //----------------------------------------------------------------------------//

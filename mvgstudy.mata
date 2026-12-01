@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------------//
-// mvgstudy Mata source  version 1.5.2  01dec2026
+// mvgstudy Mata source  version 1.6.0  01dec2026
 // Compiled into lmvgstudy.mlib by build_mlib.do.  Not installed by the .pkg.
 //----------------------------------------------------------------------------//
 mata
@@ -219,6 +219,131 @@ real scalar _mvg_bca_prop_less(real colvector boot_vals, real scalar theta_hat)
 	return((sum((boot_vals :< theta_hat) :& !tie) + 0.5 * sum(tie)) / rows(boot_vals))
 }
 
+// ---------------------------------------------------------------------------
+// v1.6.0: helpers for missing(pairwise) and the cross-pattern CP terms
+// ---------------------------------------------------------------------------
+
+// Column means over the nonmissing values of each column (Mata's mean() drops
+// a row when any of its values is missing, which is listwise).
+real rowvector _mvg_colmeans(real matrix Y)
+{
+	real rowvector out
+	real colvector sel
+	real scalar    j
+
+	out = J(1, cols(Y), .)
+	for (j = 1; j <= cols(Y); j++) {
+		sel = selectindex(Y[., j] :< .)
+		if (rows(sel)) out[j] = mean(Y[sel, j])
+	}
+	return(out)
+}
+
+// Group id 1..G of the rows of a matrix already sorted on all its columns.
+real colvector _mvg_cellgroup(real matrix Ks)
+{
+	if (rows(Ks) == 1) return(1)
+	return(runningsum(1 \ (rowsum(Ks[|2,1 \ rows(Ks),cols(Ks)|] :!= Ks[|1,1 \ rows(Ks)-1,cols(Ks)|]) :> 0)))
+}
+
+// Cell id 1..G (lexicographic in the columns of Zs) of every row of Zs.
+real colvector _mvg_ids(real matrix Zs)
+{
+	real colvector o, id
+
+	o      = order(Zs, 1..cols(Zs))
+	id     = J(rows(Zs), 1, .)
+	id[o]  = _mvg_cellgroup(Zs[o, .])
+	return(id)
+}
+
+// Per-cell sums of x for cell ids 1..G that all occur in id.
+real colvector _mvg_csum(real colvector id, real colvector x)
+{
+	real colvector o
+
+	o = order(id, 1)
+	return(panelsum(x[o], panelsetup(id[o], 1)))
+}
+
+// Columns of facets that occur in effect (flat facet set, "#" and "|" ignored).
+real rowvector _mvg_cols(string scalar effect, string rowvector facets)
+{
+	string rowvector f
+	real rowvector   c
+	real scalar      i, j
+
+	f = tokens(subinstr(subinstr(effect, "|", " "), "#", " "))
+	c = J(1, 0, .)
+	for (j = 1; j <= length(facets); j++) {
+		for (i = 1; i <= length(f); i++) {
+			if (f[i] == facets[j]) {
+				c = (c, j)
+				break
+			}
+		}
+	}
+	return(c)
+}
+
+// Cross-pattern CP terms for one outcome pair (v1.6.0; Brennan 2001, Sec. 11.1.3,
+// centred as in 1.5.2).  yv and yw hold missing values where the outcome is not
+// observed; Z holds the (normalized) facet codes of all rows.  For effect beta,
+// C = beta cells observed for both outcomes, m_bv = mean of v over its rows in b:
+//   CP*_vw(beta)  = sum_{b in C} (m_bv - u_v)(m_bw - u_w),  u_v = mean_{b in C} m_bv
+//   K*_vw[beta,a] = sum_{b in C} sum_a p_bva p_bwa - (1/|C|) sum_a (sum_b p_bva)(sum_b p_bwa)
+//   p_bva = (# rows of v in b and a) / (# rows of v in b)
+// With identical row sets this is exactly the 1.5.2 centred CP estimator.
+// Returns (K, q), m x (m+1), or J(0,0,.) when some effect has no common cell.
+real matrix _mvg_cpx(real matrix Z, real colvector yv, real colvector yw,
+                     string rowvector effects, string rowvector facets)
+{
+	real scalar    m, i, j, nC
+	real colvector mv, mw, xv, xw, idb, idbg, ida, nbv, nbw, inC, C, mbv, mbw
+	real colvector cv, cw, pv, pw, bmap, amap, Sv, Sw
+	real rowvector cb, ca, cu
+	real matrix    K, q
+
+	m  = length(effects)
+	mv = (yv :< .)
+	mw = (yw :< .)
+	xv = editmissing(yv :- mean(select(yv, mv)), 0)
+	xw = editmissing(yw :- mean(select(yw, mw)), 0)
+	K  = J(m, m, .)
+	q  = J(m, 1, .)
+	for (i = 1; i <= m; i++) {
+		cb  = _mvg_cols(effects[i], facets)
+		idb = _mvg_ids(Z[., cb])
+		nbv = _mvg_csum(idb, mv)
+		nbw = _mvg_csum(idb, mw)
+		inC = (nbv :> 0) :& (nbw :> 0)
+		nC  = sum(inC)
+		if (nC == 0) return(J(0, 0, .))
+		C    = selectindex(inC)
+		mbv  = _mvg_csum(idb, xv)[C] :/ nbv[C]
+		mbw  = _mvg_csum(idb, xw)[C] :/ nbw[C]
+		q[i] = sum((mbv :- mean(mbv)) :* (mbw :- mean(mbw)))
+		for (j = 1; j <= m; j++) {
+			ca   = _mvg_cols(effects[j], facets)
+			cu   = uniqrows((cb, ca)')'
+			idbg = _mvg_ids(Z[., cu])
+			ida  = _mvg_ids(Z[., ca])
+			bmap = J(max(idbg), 1, .)
+			amap = J(max(idbg), 1, .)
+			bmap[idbg] = idb
+			amap[idbg] = ida
+			cv   = _mvg_csum(idbg, mv)
+			cw   = _mvg_csum(idbg, mw)
+			pv   = editmissing(cv :/ nbv[bmap], 0) :* inC[bmap]
+			pw   = editmissing(cw :/ nbw[bmap], 0) :* inC[bmap]
+			Sv   = _mvg_csum(amap, pv)
+			Sw   = _mvg_csum(amap, pw)
+			K[i, j] = sum(pv :* pw) - sum(Sv :* Sw) / nC
+		}
+	}
+	return((K, q))
+}
+
 // Class Definition
 
 class mvgstudy
@@ -235,7 +360,7 @@ class mvgstudy
 	void init_inputs()
 	void init_inputs_direct()
 	void mvgstudy_main_routine()
-	void force_cp_solve()       // test hook (v1.5.2): re-estimate the current data via the CP-terms path
+	void force_unbal_solve()    // test hook (v1.6.0): re-estimate the current data via the unbalanced (TP-terms) path
 
 	// D Study routines
 	void init_dstudyinputs()
@@ -267,7 +392,6 @@ class mvgstudy
 	string rowvector crr_facets     // random non-object facets (post-augmentation)
 	real rowvector   crr_facetn     // their D-study sizes as resolved
 	real scalar      crr_deps       // divisor applied to sigma2_eps
-	real scalar      crr_isbal      // 1 = balanced G-study (Wishart plug-in exact)
 
 	// v1.5.2 (S27): estimation sample, set by the mvgstudy wrapper
 	real colvector   est_obs        // observation numbers of the rows used
@@ -295,6 +419,17 @@ class mvgstudy
 	transmorphic  	sscplist
 	transmorphic  	mscplist
 	transmorphic  	covcomps
+
+	// v1.6.0: missing-data rule and per-element method record (SPEC_16 §3-§5)
+	string scalar   missing_rule    // "listwise" (default) or "pairwise"
+	string scalar   method_         // anova | TP | harmonic | pairwise
+	real matrix     pair_method     // k x k: 0 ANOVA, 1 TP, 2 cross-pattern CP, 3 joint-row fallback, 4 harmonic
+	real matrix     n_pair          // k x k: rows with both outcomes observed
+	real matrix     df_outcome      // m x k: df of each effect on each outcome's rows (pairwise)
+	real scalar     npsd            // component matrices with a negative eigenvalue
+	real scalar     err_rc          // error found during estimation (raised by the caller unless quiet_)
+	string scalar   err_msg
+	real scalar     pw_done         // 1 = components set by estimate_pairwise()
 
 	// Phase 8: CP terms fields
 	real matrix     K_mat
@@ -372,17 +507,18 @@ class mvgstudy
 	real scalar      is_bal
 	real matrix      eff_fl_mat
 
-	// Phase 8: CP terms engine
+	// Phase 8: unbalanced engine (TP terms since v1.6.0)
 	void             filter_missing_values()
-	void             get_cp_all()
-	void             get_cp_coefficients()
+	void             get_tp_all()
+	void             get_tp_coefficients()
+	real scalar      _kcoef_tp()
+	void             estimate_pairwise()
+	void             _count_npsd()
 	void             solve_cp_system()
 	string scalar    _flat_key()
 	string rowvector _flat_facets()
 	string rowvector _setdiff()
 	real rowvector   _find_facet_cols_in_key()
-	real colvector   _cellgroup()
-	real scalar      _kcoef_beta_alpha()
 	real matrix      _get_means_only()
 
 	// v1.5.2: nested-facet coding (S3)
@@ -424,8 +560,6 @@ class mvgstudy
 	real scalar      crr_srnl
 	real rowvector   crr_use
 	real rowvector   crr_div
-	real rowvector   crr_bccoef
-	real rowvector   crr_bcdf
 	real matrix      crr_pair
 	string rowvector crr_names
 	real matrix      crr_lastcomps
@@ -456,8 +590,12 @@ class mvgstudy
 // Scratch instances in run_bootstrap set quiet_ = 1 before each init.
 void mvgstudy::new()
 {
-	quiet_   = 0
-	bca_nfb_ = 0
+	quiet_       = 0
+	bca_nfb_     = 0
+	missing_rule = "listwise"
+	err_rc       = 0
+	err_msg      = ""
+	pw_done      = 0
 }
 
 void mvgstudy::init_inputs(transmorphic sscplist,
@@ -477,12 +615,31 @@ void mvgstudy::init_inputs(transmorphic sscplist,
 
 void mvgstudy::mvgstudy_main_routine()
 {
+	if (err_rc) return
 	get_facetlevelproducts()
 	get_p()
-	if (cp_solved) return
-	get_mscplist()
-	get_compsstacked()
-	emcpmatrixprocedure()
+	if (!(cp_solved | pw_done)) {
+		get_mscplist()
+		get_compsstacked()
+		emcpmatrixprocedure()
+	}
+	_count_npsd()
+}
+
+// v1.6.0: number of component matrices with an eigenvalue below
+// -1e-12 x the largest absolute variance of that matrix (tolerance as mvcrr S33).
+void mvgstudy::_count_npsd()
+{
+	real matrix  S
+	real scalar  i, tol
+
+	npsd = 0
+	for (i = 1; i <= length(effects); i++) {
+		S = asarray(covcomps, "emcp" + strofreal(i))
+		if (missing(S)) continue
+		tol = 1e-12 * max(abs(diagonal(S)))
+		if (min(symeigenvalues((S + S') / 2)) < -tol) npsd++
+	}
 }
 
 void mvgstudy::init_dstudyinputs(string scalar objmeasurement,
@@ -759,11 +916,37 @@ void mvgstudy::init_inputs_direct(real matrix Y,
 	szcache           = asarray_create()
 
 	cp_solved = 0
+	pw_done   = 0
+	err_rc    = 0
+	err_msg   = ""
+	{
+		real matrix _O
+		_O     = (Y_data :< .)
+		n_pair = _O' * _O
+		df_outcome = J(0, 0, .)
+		if (missing_rule == "pairwise" & missing(Y_data) > 0) {
+			// v1.6.0: outcomes observed on different rows (SPEC_16 §3.2)
+			is_bal = is_balanced()
+			if (is_bal) get_df_balanced()
+			else {
+				get_df_unbalanced()
+				get_eff_facetlevels()
+			}
+			estimate_pairwise()
+			init_inputs(asarray_create(), effects_in, facets_in, varlist_in, fl, df)
+			return
+		}
+		if (missing_rule == "pairwise" & cols(Y_data) > 1 & !quiet_) {
+			printf("{text}Note: all outcomes are observed on the same rows; pairwise equals listwise.{smcl}\n")
+		}
+	}
 	is_bal = is_balanced()
 
 	if (is_bal) {
 		get_df_balanced()
 		get_sscp_all()
+		method_     = "anova"
+		pair_method = J(cols(Y_data), cols(Y_data), 0)
 	}
 	else {
 		warn_exp = 1
@@ -773,19 +956,22 @@ void mvgstudy::init_inputs_direct(real matrix Y,
 		if (!quiet_) {
 			printf("{text}Note: unbalanced design detected ({res}%g{text} of {res}%g{text} fully-crossed cells empty, %g%%);{smcl}\n",
 			       warn_exp - warn_obs, warn_exp, warn_pct)
-			printf("{text}      using the CP-terms method (Brennan, 2001, Sec. 11.1.3) with centred CP terms.{smcl}\n")
+			printf("{text}      using analogous TP terms (Henderson Method 1; Brennan, 2001, Sec. 11.1.2).{smcl}\n")
 		}
 		get_df_unbalanced()
 		cp_solved = 0
-		get_cp_all()
-		get_cp_coefficients()
+		get_tp_all()
+		get_tp_coefficients()
 		solve_cp_system()
 		get_eff_facetlevels()
 		if (!cp_solved) {
 			// Rank-deficient fallback: revert to harmonic-mean approximation
 			get_sscp_all()
 		}
+		method_     = (cp_solved ? "TP" : "harmonic")
+		pair_method = J(cols(Y_data), cols(Y_data), cp_solved ? 1 : 4)
 	}
+	if (missing_rule == "pairwise") df_outcome = J(1, cols(Y_data), df)
 
 	init_inputs(sscplist, effects_in, facets_in, varlist_in, fl, df)
 }
@@ -1795,7 +1981,11 @@ void mvgstudy::filter_missing_values()
 
 	keep = J(rows(Y_data), 1, 1)
 	for (r = 1; r <= rows(Y_data); r++) {
-		if (missing(Y_data[r, .]) > 0) keep[r] = 0
+		// listwise: any missing outcome; pairwise (v1.6.0): every outcome missing
+		if (missing_rule == "pairwise") {
+			if (missing(Y_data[r, .]) == cols(Y_data)) keep[r] = 0
+		}
+		else if (missing(Y_data[r, .]) > 0) keep[r] = 0
 	}
 	n_dropped = rows(Y_data) - sum(keep)
 	if (n_dropped == 0) return
@@ -1807,30 +1997,35 @@ void mvgstudy::filter_missing_values()
 	szcache = asarray_create()
 }
 
-// v1.5.2 (S1): centred CP terms.
-//   CP*(β) = Σ_b (ȳ_b − u_β)(ȳ_b − u_β)',  u_β = unweighted mean of the β cell means.
-// Centring each term at its own mean makes the estimator invariant to y -> y + c
-// (Brennan's uncentred CP terms are unbiased but not translation invariant under
-// imbalance); balanced data give the same components as the SSCP path.
-void mvgstudy::get_cp_all()
+// v1.6.0: analogous TP terms (Henderson Method 1; Brennan 2001, Sec. 11.1.2) for
+// listwise data, replacing the centred CP terms of 1.5.2 (SPEC_16 §3.1).
+//   T(beta)    = sum_b n_b (ybar_b - ybar)(ybar_b - ybar)'     (centred: T(mu) = 0)
+//   E T(beta)  = sum_alpha K_T[beta,alpha] Sigma(alpha)
+//   K_T        = sum_(b,a) n_ba^2 / n_b  -  sum_a n_a^2 / n
+// Unbiased and exactly invariant to y -> y + c; equals the SSCP/ANOVA path on balanced
+// data.  The terms are stored in cpcache and K_mat, so solve_cp_system() is unchanged.
+void mvgstudy::get_tp_all()
 {
 	string scalar    eff, fkey
-	real matrix      Mc
+	real matrix      M
+	real colvector   sz
+	real rowvector   ybar
 	real scalar      i
 
 	cpcache = asarray_create()
+	ybar    = mean(Y_data)
 	for (i = 1; i <= length(effects); i++) {
 		eff  = effects[i]
 		fkey = _flat_key(eff)
 		_cache_cellmeans(fkey)
-		Mc = _get_means_only(fkey)
-		Mc = Mc :- mean(Mc)
-		asarray(cpcache, eff, Mc' * Mc)
+		M  = _get_means_only(fkey) :- ybar
+		sz = asarray(szcache, fkey)
+		asarray(cpcache, eff, (M :* sz)' * M)
 	}
 }
 
-// m × m coefficient matrix:  E CP*(β_i) = Σ_j K_mat[i,j] Σ(α_j)   (no grand-mean equation)
-void mvgstudy::get_cp_coefficients()
+// m x m coefficient matrix:  E T(beta_i) = sum_j K_mat[i,j] Sigma(alpha_j)
+void mvgstudy::get_tp_coefficients()
 {
 	real scalar   m, i, j
 
@@ -1838,68 +2033,208 @@ void mvgstudy::get_cp_coefficients()
 	K_mat = J(m, m, 0)
 	for (i = 1; i <= m; i++) {
 		for (j = 1; j <= m; j++) {
-			K_mat[i, j] = _kcoef_beta_alpha(effects[i], effects[j])
+			K_mat[i, j] = _kcoef_tp(effects[i], effects[j])
 		}
 	}
 }
 
-// K*[β,α] = Σ_(b,a) (n_ba/n_b)² − (1/n_β) Σ_a (Σ_b n_ba/n_b)²
-// over the observed cells (b,a) of flat(β) ∪ flat(α); the first term is Brennan Eq. 11.37.
-// Column positions are looked up by name, so no facet-order assumption is needed (S20).
-real scalar mvgstudy::_kcoef_beta_alpha(string scalar beta, string scalar alpha)
+// K_T[beta,alpha] = sum_(b,a) n_ba^2 / n_b - sum_a n_a^2 / n, (b,a) over the observed
+// cells of flat(beta) U flat(alpha).  Columns are looked up by name (S20).
+real scalar mvgstudy::_kcoef_tp(string scalar beta, string scalar alpha)
 {
 	string rowvector  flat_a, flat_b, gamma
-	string scalar     bg_key
-	real matrix       E, kb, ka, info
-	real colvector    sz, ob, oa, nbs, g, r, S
-	real rowvector    bcol, acol
-	real scalar       n_beta
+	string scalar     bg_key, a_key
+	real matrix       E, kb, info
+	real colvector    sz, ob, nbs, g
+	real rowvector    bcol
 
 	flat_a = _flat_facets(alpha)
 	flat_b = _flat_facets(beta)
 	gamma  = _setdiff(flat_a, flat_b)
-	bg_key = _canonical_key((flat_b, gamma))      // = β's key when γ is empty
+	bg_key = _canonical_key((flat_b, gamma))      // = beta's key when gamma is empty
 	_cache_cellmeans(bg_key)
 	E    = asarray(cmcache, bg_key)
 	sz   = asarray(szcache, bg_key)
 	bcol = _find_facet_cols_in_key(flat_b, bg_key)
-	acol = _find_facet_cols_in_key(flat_a, bg_key)
 
-	// n_b for each (b,a) cell: group the (b,a) cells by their β codes
-	kb     = E[., bcol]
-	ob     = order(kb, 1..cols(kb))
-	g      = _cellgroup(kb[ob, .])                // β-cell id 1..n_β, rows in ob order
-	info   = panelsetup(g, 1)
-	n_beta = rows(info)
-	nbs    = panelsum(sz[ob], info)               // n_b
-	// v1.5.2 (S39): column subscript, so a single β cell (nbs 1x1) still gives a column
-	r      = sz[ob] :/ nbs[g, 1]                  // n_ba / n_b, rows in ob order
+	// n_b for each (b,a) cell: group the (b,a) cells by their beta codes
+	kb   = E[., bcol]
+	ob   = order(kb, 1..cols(kb))
+	g    = _mvg_cellgroup(kb[ob, .])
+	info = panelsetup(g, 1)
+	nbs  = panelsum(sz[ob], info)
 
-	// S_a = Σ_b n_ba / n_b for each α cell
-	ka = E[ob, acol]
-	oa = order(ka, 1..cols(ka))
-	S  = panelsum(r[oa], panelsetup(_cellgroup(ka[oa, .]), 1))
+	a_key = _canonical_key(flat_a)
+	_cache_cellmeans(a_key)
 
-	return(sum(r :^ 2) - sum(S :^ 2) / n_beta)
+	return(sum(sz[ob] :^ 2 :/ nbs[g, 1]) - sum(asarray(szcache, a_key) :^ 2) / rows(Y_data))
 }
 
-// Group id 1..G of the rows of a matrix already sorted on all its columns
-// (panelsetup() takes a single id column).
-real colvector mvgstudy::_cellgroup(real matrix Ks)
+// v1.6.0: missing(pairwise), rule (iii) of the 1.6 simulation study (SPEC_16 §3.2, §4).
+// Outcomes with identical row sets form a block, estimated jointly by a listwise
+// scratch instance (balanced -> ANOVA, else TP, else harmonic fallback; balance is
+// decided per block).  A pair of outcomes in different blocks uses the cross-pattern
+// CP terms (_mvg_cpx); if that system is rank-deficient, the listwise estimator on the
+// rows where both are observed; if there are none, error 2000.
+void mvgstudy::estimate_pairwise()
 {
-	if (rows(Ks) == 1) return(1)
-	return(runningsum(1 \ (rowsum(Ks[|2,1 \ rows(Ks),cols(Ks)|] :!= Ks[|1,1 \ rows(Ks)-1,cols(Ks)|]) :> 0)))
+	real matrix      O, Kq, Yp
+	real colvector   R, jr, x
+	real rowvector   blk, B
+	string rowvector ne
+	real scalar      k, m, v, w, b, nb, i, code, any4
+	class mvgstudy   scalar sub
+
+	k  = cols(Y_data)
+	m  = length(effects)
+	O  = (Y_data :< .)
+	pair_method = J(k, k, .)
+	for (v = 1; v <= k; v++) {
+		if (!any(O[., v])) {
+			err_rc  = 2000
+			err_msg = "mvgstudy: outcome " + varlist[v] + " has no observations in the estimation sample"
+			if (!quiet_) {
+				errprintf("%s\n", err_msg)
+				exit(err_rc)
+			}
+			return
+		}
+	}
+
+	// blocks of outcomes with identical row sets
+	blk = J(1, k, 0)
+	nb  = 0
+	for (v = 1; v <= k; v++) {
+		if (blk[v]) continue
+		nb++
+		blk[v] = nb
+		for (w = v + 1; w <= k; w++) {
+			if (!blk[w] & O[., v] == O[., w]) blk[w] = nb
+		}
+	}
+
+	covcomps    = asarray_create()
+	for (i = 1; i <= m; i++) asarray(covcomps, "emcp" + strofreal(i), J(k, k, .))
+	pair_method = J(k, k, .)
+	df_outcome  = J(m, k, .)
+
+	for (b = 1; b <= nb; b++) {
+		B   = selectindex(blk :== b)
+		R   = selectindex(O[., B[1]])
+		sub = mvgstudy()
+		sub.quiet_       = 1
+		sub.missing_rule = "listwise"
+		sub.init_inputs_direct(Y_data[R, B], Z_data[R, .], effects, facets, varlist[B], facetlevels)
+		sub.mvgstudy_main_routine()
+		code = (sub.is_bal ? 0 : (sub.cp_solved ? 1 : 4))
+		for (i = 1; i <= m; i++) {
+			Kq = asarray(covcomps, "emcp" + strofreal(i))
+			Kq[B, B] = asarray(sub.covcomps, "emcp" + strofreal(i))
+			asarray(covcomps, "emcp" + strofreal(i), Kq)
+		}
+		pair_method[B, B] = J(length(B), length(B), code)
+		df_outcome[., B]  = J(1, length(B), sub.df)
+	}
+
+	for (v = 1; v <= k; v++) {
+		for (w = v + 1; w <= k; w++) {
+			if (blk[v] == blk[w]) continue
+			Kq   = _mvg_cpx(Z_data, Y_data[., v], Y_data[., w], effects, facets)
+			code = 2
+			if (rows(Kq)) {
+				if (rank(Kq[., 1..m]) < m) Kq = J(0, 0, .)
+			}
+			if (rows(Kq)) x = luinv(Kq[., 1..m]) * Kq[., m + 1]
+			else {
+				// fallback: listwise estimator on the jointly observed rows (code 3/4)
+				jr = selectindex(O[., v] :& O[., w])
+				if (rows(jr) == 0) {
+					err_rc  = 2000
+					err_msg = "mvgstudy: outcomes " + varlist[v] + " and " + varlist[w] +
+					          " are never observed on the same row and their cross-pattern system is" +
+					          " rank-deficient; pairwise covariances cannot be estimated (use" +
+					          " missing(listwise) or drop one outcome)"
+					if (!quiet_) {
+						errprintf("%s\n", err_msg)
+						exit(err_rc)
+					}
+					return
+				}
+				Yp  = Y_data[jr, (v, w)]
+				sub = mvgstudy()
+				sub.quiet_       = 1
+				sub.missing_rule = "listwise"
+				sub.init_inputs_direct(Yp, Z_data[jr, .], effects, facets, varlist[(v, w)], facetlevels)
+				sub.mvgstudy_main_routine()
+				code = ((sub.is_bal | sub.cp_solved) ? 3 : 4)
+				x = J(m, 1, .)
+				for (i = 1; i <= m; i++) {
+					Yp   = asarray(sub.covcomps, "emcp" + strofreal(i))
+					x[i] = Yp[1, 2]
+				}
+			}
+			for (i = 1; i <= m; i++) {
+				Kq = asarray(covcomps, "emcp" + strofreal(i))
+				Kq[v, w] = x[i]
+				Kq[w, v] = x[i]
+				asarray(covcomps, "emcp" + strofreal(i), Kq)
+			}
+			pair_method[v, w] = code
+			pair_method[w, v] = code
+		}
+	}
+
+	any4      = any(pair_method :== 4)
+	cp_solved = (max(pair_method) >= 1 & !any4)
+	method_   = "pairwise"
+	pw_done   = 1
+
+	if (!quiet_) {
+		printf("{text}Note: missing(pairwise): outcomes are observed on different rows.{smcl}\n")
+		for (v = 1; v <= k; v++) {
+			printf("{text}      %s: n = {res}%g{text}, %s{smcl}\n", varlist[v], n_pair[v, v],
+			       (pair_method[v, v] == 0 ? "balanced (ANOVA)" :
+			        (pair_method[v, v] == 1 ? "unbalanced (analogous TP terms)" : "harmonic-mean approximation (fallback)")))
+		}
+		for (v = 1; v <= k; v++) {
+			for (w = v + 1; w <= k; w++) {
+				if (pair_method[v, w] < 2) continue
+				printf("{text}      %s,%s: %s; n jointly observed = {res}%g{smcl}\n", varlist[v], varlist[w],
+				       (pair_method[v, w] == 2 ? "cross-pattern CP terms (Brennan, 2001, Sec. 11.1.3)" :
+				        (pair_method[v, w] == 3 ? "fallback: listwise estimator on the jointly observed rows" :
+				                                  "fallback: harmonic-mean approximation on the jointly observed rows")),
+				       n_pair[v, w])
+			}
+		}
+		if (any4) printf("{err}Warning: some elements use the harmonic-mean approximation (rank-deficient systems).{smcl}\n")
+		// elements that are not estimable on their rows (df <= 0 there, S2): the scratch
+		// instances are quiet, so the note is given here (v1.6.0)
+		for (v = 1; v <= k; v++) {
+			for (w = v; w <= k; w++) {
+				ne = J(1, 0, "")
+				for (i = 1; i <= m; i++) {
+					Kq = asarray(covcomps, "emcp" + strofreal(i))
+					if (missing(Kq[v, w])) ne = (ne, effects[i])
+				}
+				if (cols(ne)) {
+					printf("{text}Note: %s: not estimable on its rows (df <= 0 there); set to missing for: %s{smcl}\n",
+					       (v == w ? varlist[v] : varlist[v] + "," + varlist[w]), invtokens(ne))
+				}
+			}
+		}
+	}
 }
 
-// Test hook (v1.5.2): estimate the components of the data in Y_data/Z_data through the
-// CP-terms path, whatever the balance of the design (used to check that balanced data give
-// the same components on both paths).  Overwrites covcomps and cp_solved.
-void mvgstudy::force_cp_solve()
+// Test hook (v1.6.0; force_cp_solve in 1.5.2): estimate the components of the (listwise)
+// data in Y_data/Z_data through the unbalanced TP-terms path, whatever the balance of the
+// design (used to check that balanced data give the same components on both paths).
+// Overwrites covcomps and cp_solved.
+void mvgstudy::force_unbal_solve()
 {
 	cmcache = asarray_create()
 	szcache = asarray_create()
-	get_cp_all()
-	get_cp_coefficients()
+	get_tp_all()
+	get_tp_coefficients()
 	solve_cp_system()
 }
 
@@ -1924,7 +2259,7 @@ void mvgstudy::solve_cp_system()
 
 	if (rank(K_mat) < rows(K_mat)) {
 		if (!quiet_) {
-			printf("{err}Warning: CP-terms coefficient matrix is rank-deficient; ")
+			printf("{err}Warning: TP-terms coefficient matrix is rank-deficient; ")
 			printf("falling back to harmonic-mean approximation.{smcl}\n")
 		}
 		cp_solved = 0
@@ -2069,9 +2404,9 @@ void mvgstudy::run_bootstrap(real scalar       B,
 {
 	real scalar     nbu, k_out, m, ei, b, fc, fi, pair_idx, j_p, v_i, vp_i
 	real scalar     combo, total_combos, remainder
-	real scalar     uses_cp, n_boot_failed, n_jack_failed
+	real scalar     n_boot_failed, n_jack_failed
 	real colvector  sel, match_vec
-	real matrix     Y_boot, Z_boot, Z_rows, emcp_b, boot_mat, jack_mat
+	real matrix     Y_boot, Z_boot, Z_rows, emcp_b, boot_mat, jack_mat, orig_e
 	real vector     bu_cols, bu_n, bu_strides, b_idx
 	class mvgstudy  scalar tmp
 	string scalar   eff_name
@@ -2086,7 +2421,9 @@ void mvgstudy::run_bootstrap(real scalar       B,
 
 	k_out         = cols(Y_data)
 	m             = length(effects)
-	uses_cp       = !is_bal          // original data uses CP path (unbalanced)
+	// v1.6.0 (SPEC_16 §7): replicates use the same missing-data rule; a replicate is
+	// skipped when it needs a fallback (codes 3, 4) that the original estimate did not
+	tmp.missing_rule = missing_rule
 	n_boot_failed = 0
 	n_jack_failed = 0
 
@@ -2252,27 +2589,35 @@ void mvgstudy::run_bootstrap(real scalar       B,
 		tmp.init_inputs_direct(Y_boot, Z_boot, effects, facets, varlist, facetlevels)
 		tmp.mvgstudy_main_routine()
 
-		// For unbalanced designs: skip rep if K was rank-deficient (avoids mixing estimators)
-		// v1.5.2 (S29): a replicate that happens to be balanced uses the
-		// balanced path (cp_solved = 0 by design) and is kept
-		if (uses_cp & !tmp.is_bal & !tmp.cp_solved) {
+		// Skip a rep that needs a fallback the original did not (avoids mixing
+		// estimators), or that cannot be estimated (v1.6.0).  A replicate that happens
+		// to be balanced uses the balanced path (code 0) and is kept (S29).
+		// (Mata's | evaluates both sides, so err_rc is tested on its own: an errored
+		// replicate has no usable pair_method.)
+		if (tmp.err_rc) {
+			n_boot_failed++
+			continue
+		}
+		if (any((tmp.pair_method :>= 3) :& (tmp.pair_method :> pair_method))) {
 			n_boot_failed++
 			continue
 		}
 
 		// Phase 12b/12c: store rep means (post-filter data, aligned with components)
-		boot_means[b, .]   = mean(tmp.Y_data)
+		boot_means[b, .]   = _mvg_colmeans(tmp.Y_data)
 		boot_pwmeans[b, .] = _pw_means(tmp.Y_data, tmp.Z_data[., pw_col_])
 
 		for (ei = 1; ei <= m; ei++) {
 			eff_name = "emcp" + strofreal(ei)
 			emcp_b   = asarray(tmp.covcomps, eff_name)
+			orig_e   = asarray(covcomps, eff_name)
 			boot_mat = asarray(boot_store, eff_name)
 			pair_idx = 0
 			for (v_i = 1; v_i <= k_out; v_i++) {
 				for (vp_i = 1; vp_i <= k_out; vp_i++) {
 					pair_idx++
-					boot_mat[b, pair_idx] = emcp_b[v_i, vp_i]
+					// v1.6.0: an element not estimable in the original stays missing
+					boot_mat[b, pair_idx] = (missing(orig_e[v_i, vp_i]) ? . : emcp_b[v_i, vp_i])
 				}
 			}
 			asarray(boot_store, eff_name, boot_mat)
@@ -2313,22 +2658,26 @@ void mvgstudy::run_bootstrap(real scalar       B,
 		tmp.mvgstudy_main_routine()
 
 		// Skip jackknife rep if CP failed — jack_mat[j_p,.] stays missing; bca_acceleration handles it
-		if (uses_cp & !tmp.is_bal & !tmp.cp_solved) {
+		if (tmp.err_rc) {
+			n_jack_failed++
+		}
+		else if (any((tmp.pair_method :>= 3) :& (tmp.pair_method :> pair_method))) {
 			n_jack_failed++
 		}
 		else {
 			// Phase 12b/12c: store jackknife rep means
-			jack_means[j_p, .]   = mean(tmp.Y_data)
+			jack_means[j_p, .]   = _mvg_colmeans(tmp.Y_data)
 			jack_pwmeans[j_p, .] = _pw_means(tmp.Y_data, tmp.Z_data[., pw_col_])
 			for (ei = 1; ei <= m; ei++) {
 				eff_name = "emcp" + strofreal(ei)
 				emcp_b   = asarray(tmp.covcomps, eff_name)
+				orig_e   = asarray(covcomps, eff_name)
 				jack_mat = asarray(jack_store, eff_name)
 				pair_idx = 0
 				for (v_i = 1; v_i <= k_out; v_i++) {
 					for (vp_i = 1; vp_i <= k_out; vp_i++) {
 						pair_idx++
-						jack_mat[j_p, pair_idx] = emcp_b[v_i, vp_i]
+						jack_mat[j_p, pair_idx] = (missing(orig_e[v_i, vp_i]) ? . : emcp_b[v_i, vp_i])
 					}
 				}
 				asarray(jack_store, eff_name, jack_mat)
@@ -2338,7 +2687,7 @@ void mvgstudy::run_bootstrap(real scalar       B,
 
 	// v1.5.2 (S40): report skipped jackknife reps too
 	if (n_jack_failed > 0) {
-		printf("{text}Note: %g of %g jackknife reps had a rank-deficient CP coefficient matrix and were skipped.\n", n_jack_failed, n_jack_reps)
+		printf("{text}Note: %g of %g jackknife reps needed a fallback estimator (rank-deficient system) or could not be estimated and were skipped.\n", n_jack_failed, n_jack_reps)
 		if (n_jack_reps - n_jack_failed < 2) {
 			printf("{err}Warning: fewer than 2 usable jackknife reps — the BCa acceleration is set to 0.{smcl}\n")
 		}
@@ -2346,7 +2695,7 @@ void mvgstudy::run_bootstrap(real scalar       B,
 
 	// Warn if any reps had rank-deficient K (unbalanced designs only)
 	if (n_boot_failed > 0) {
-		printf("{text}Note: %g of %g bootstrap reps had a rank-deficient CP coefficient matrix and were skipped.\n", n_boot_failed, B)
+		printf("{text}Note: %g of %g bootstrap reps needed a fallback estimator (rank-deficient system) or could not be estimated and were skipped.\n", n_boot_failed, B)
 		if (n_boot_failed > B / 2) {
 			printf("{err}Warning: more than half of bootstrap reps failed — SEs may be unreliable.{smcl}\n")
 		}
@@ -2927,17 +3276,12 @@ void mvgstudy::restore_fixed_facets()
 //   CRR      covariance-inclusive coefficient (orthogonal decomposition;
 //            the estimand's point estimate; "CRR_orth" in v1.5.0)
 //   Jbar, Abar   separation and intercept companions
-//   CRR_bc   Wishart-moment bias-corrected CRR -- DEPRECATED since v1.5.1
-//            (Simulation 4 v2: uniformly over-conservative); still computed
-//            by _crr_core() but shown/returned only with mvcrr's undocumented
-//            biascorrect option.  Slated for removal in 1.6.
+// (The Wishart bias-corrected CRR_bc, deprecated in v1.5.1, was removed in v1.6.0.)
 //
 // Design-level structures are built once per mvcrr call by _crr_setup():
 // which effects enter (object effect + relative-error effects), the D-study
-// divisor per effect, the union effect of every ordered pair of effects
-// (derivation II.2), and the coefficients that express the object component
-// as a linear combination of the design's mean-square matrices (for the
-// Wishart plug-in of CRR_bc).  The shared core _crr_core() then evaluates the
+// divisor per effect and the union effect of every ordered pair of effects
+// (derivation II.2).  The shared core _crr_core() then evaluates the
 // whole panel for one set of raw component matrices and one row of means,
 // and is used identically for the point estimate and for every bootstrap and
 // jackknife replicate so the two can never diverge.
@@ -3006,16 +3350,14 @@ void mvgstudy::_crr_setup(string scalar obj,
                           real scalar use_current,
                           real scalar sr_mode, real scalar sr_nl)
 {
-	real scalar      m, ei, e2, fi, fk, found, nran, u, m_orig
+	real scalar      m, ei, e2, fi, fk, found, nran, u
 	string rowvector ranfac, fs, zfacs
 	real rowvector   ran_n
 	string scalar    missing_list
-	real matrix      aw, invP
 
 	crr_idx   = _crr_resolve_idx(avn, jvn, pvn)
 	crr_obj   = obj
 	crr_sr    = sr_mode
-	crr_isbal = is_bal
 
 	// Object facet column in Z_data (for pwmeans).  Z_data keeps the original
 	// facet columns, so under fix() (aug_w non-empty, facets reduced) the
@@ -3126,21 +3468,6 @@ void mvgstudy::_crr_setup(string scalar obj,
 		crr_facetn = ran_n
 		crr_facets = ranfac
 	}
-
-	// Wishart plug-in coefficients for CRR_bc (derivation I.8, generalized):
-	// the object component is coef * (stacked mean-square matrices), with
-	// coef = aug_w[., O]' * inv(P) over the ORIGINAL design's effects.
-	m_orig = rows(P)
-	aw     = (rows(aug_w) == 0 ? I(m_orig) : aug_w)
-	crr_bccoef = J(1, 0, .)
-	crr_bcdf   = J(1, 0, .)
-	if (m_orig > 0 & rows(aw) == m_orig & cols(aw) >= crr_oi & length(df) == m_orig) {
-		if (rank(P) == m_orig) {
-			invP       = luinv(P)
-			crr_bccoef = (aw[., crr_oi])' * invP
-			crr_bcdf   = (rows(df) > 1 ? df' : df)
-		}
-	}
 }
 
 // Stack the raw (original-design) component matrices from an asarray with
@@ -3178,12 +3505,8 @@ real matrix mvgstudy::_crr_raw_stack(transmorphic store, real scalar m_orig)
 //   S(u) = sum over (e1,e2) with e1 v e2 = u of [ j(e1)pi(e2) + s_jpi(e1)s_jpi(e2) ]
 // and V(u) = w'S_u w + S(u), w = (1, mupi, Jbar)' over (A, J, pi).
 // Errors: err = sum over relative-error effects V(u)/d(u) + sigma2_eps/d(eps).
-// CRR_bc (deprecated since v1.5.1; slots 11, 12, 22, 25 are consumed only
-// under mvcrr's biascorrect option):
-//   Var(Chat) = sum_m coef_m^2 sum_{ab} w_a w_b (M_ac M_bd + M_ad M_bc)/df_m
-//   with M_m = sum_e P[m,e] raw_e (plug-in expected mean squares), weights
-//   (Jbar, 1, mupi) over the entries (pi,pi), (a,pi), (j,pi); reduces to
-//   varC() of 08_simulation_4.do for the balanced p, l|p design.
+// Slots 11, 12, 22, 25 (CRR_bc, lam_bc, varC, num_bc) are reserved and missing
+// since v1.6.0 (the deprecated biascorrect path was removed).
 // Returns the fixed-layout rowvector
 //    1 crr_zc     2 Abar      3 lam_zc     4 erho2_zc   5 sigmae
 //    6 ntrunc     7 ub        8 dbeta      9 crr_orth  10 lam_orth
@@ -3203,10 +3526,10 @@ real rowvector mvgstudy::_crr_core(real matrix raw, real rowvector means,
 	real scalar    Abar, Jbar, mupi, sigmae, ntrunc, tr_person, ub, psdfix, crtol
 	real scalar    num_zc, VO_zc, pen_zc, err_zc, den_zc, lam_zc, erho2_zc, crr_zc
 	real scalar    beta, num_o, VO_o, err_o, den_o, lam_o, crr_o, erho2_o, dbeta
-	real scalar    Chat, varC, num_bc, lam_bc, crr_bc, nuse, nerr, r, a, b
-	real rowvector idx3, ivec, jvec, w_bc
+	real scalar    varC, num_bc, lam_bc, crr_bc, nuse, nerr, r
+	real rowvector idx3, ivec, jvec
 	real colvector w
-	real matrix    aw, comps, D, A, Mm, ix, Dst, Ast
+	real matrix    aw, comps, D, A, Dst, Ast
 	real rowvector Vz, Vo, Sz, So
 
 	k      = cols(raw)
@@ -3333,38 +3656,12 @@ real rowvector mvgstudy::_crr_core(real matrix raw, real rowvector means,
 	erho2_o = (den_o > 0 ? VO_o / den_o : .)
 	crr_o   = (den_o > 0 ? num_o / den_o : .)
 
-	// --- Bias-corrected orthogonal estimator (derivation I.8) ---
-	varC = .
-	if (length(crr_bccoef) == m_orig & m_orig > 0) {
-		w_bc = (Jbar, 1, mupi)
-		ix   = (3, 3 \ 1, 3 \ 2, 3)
-		varC = 0
-		for (ei = 1; ei <= m_orig; ei++) {
-			if (crr_bccoef[ei] == 0 | missing(crr_bcdf[ei]) | crr_bcdf[ei] <= 0) continue
-			Mm = J(k, k, 0)
-			for (e2 = 1; e2 <= m_orig; e2++) {
-				if (P[ei, e2] != 0) Mm = Mm + P[ei, e2] * raw[((e2-1)*k+1)..(e2*k), .]
-			}
-			Mm = Mm[idx3, idx3]
-			r  = 0
-			for (a = 1; a <= 3; a++) {
-				for (b = 1; b <= 3; b++) {
-					r = r + w_bc[a] * w_bc[b] * (Mm[ix[a,1], ix[b,1]] * Mm[ix[a,2], ix[b,2]] + Mm[ix[a,1], ix[b,2]] * Mm[ix[a,2], ix[b,1]])
-				}
-			}
-			varC = varC + crr_bccoef[ei]^2 * r / crr_bcdf[ei]
-		}
-	}
-	Chat   = Jbar * A[3,3] + A[1,3] + mupi * A[2,3]
-	num_bc = .
-	lam_bc = .
+	// Slots 11, 12, 22, 25 (CRR_bc, lambda_bc, varC, num_bc) are reserved since
+	// v1.6.0, when the deprecated biascorrect path was removed; they are missing.
 	crr_bc = .
-	if (!missing(varC)) {
-		num_bc = (A[3,3] > 0 ? max((0, Chat^2 - varC)) / A[3,3] : 0)
-		if (num_bc > VO_o) num_bc = VO_o
-		lam_bc = (VO_o > 0 ? num_bc / VO_o : .)
-		crr_bc = (den_o > 0 ? num_bc / den_o : .)
-	}
+	lam_bc = .
+	varC   = .
+	num_bc = .
 
 	// --- Per-effect detail for the wrapper's tables ---
 	nuse = sum(crr_use)
@@ -3410,7 +3707,7 @@ void mvgstudy::compute_crr(real scalar pw, real scalar sig_mode,
 	transmorphic   src
 
 	if (pw) means = _pw_means(Y_data, Z_data[., crr_objcol])
-	else    means = mean(Y_data)
+	else    means = _mvg_colmeans(Y_data)
 	src = (rows(aug_w) == 0 ? covcomps : orig_covcomps)
 	raw = _crr_raw_stack(src, rows(P))
 	_crr_push(raw, means, J(cols(Y_data), cols(Y_data), 0), sig_mode, s1, s2, s3, .,
@@ -3473,13 +3770,15 @@ real rowvector mvgstudy::_pw_means(real matrix Y, real colvector zcol)
 	real matrix    acc
 	real scalar    u
 
+	// v1.6.0: per outcome over its observed rows; objects without the outcome are
+	// left out of that outcome's average (identical to 1.5.2 on complete data)
 	uniq = uniqrows(zcol)
 	acc  = J(rows(uniq), cols(Y), .)
 	for (u = 1; u <= rows(uniq); u++) {
 		sel = selectindex(zcol :== uniq[u])
-		acc[u, .] = mean(Y[sel, .])
+		acc[u, .] = _mvg_colmeans(Y[sel, .])
 	}
-	return(mean(acc))
+	return(_mvg_colmeans(acc))
 }
 
 // Column of Z_data holding the first facet of effects[1]; used by
@@ -3528,12 +3827,10 @@ real rowvector mvgstudy::_crr_resolve_idx(string scalar avn,
 // prior mvgstudy run with the bootstrap option.  Pushes a 9 x 4 summary to
 // table_name: rows crr_zc, dbeta, crr, Jbar, Abar, lambda_zc, lambda,
 // erho2_zc, erho2_cov (v1.5.1 panel order); cols estimate, se, ci_lo, ci_hi.
-// With the optional bc flag (deprecated biascorrect path) the rows crr_bc,
-// lambda_bc are appended (11 x 4).
 void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
                                   real scalar s1, real scalar s2,
                                   real scalar s3, real scalar ci_alpha,
-                                  string scalar table_name, | real scalar bc)
+                                  string scalar table_name)
 {
 	real scalar      k, m_orig, b, j_p, q, n_jack, se, a, ei, nq, minb, minj
 	real rowvector   th_full, res, ci, means_full, mrow, qidx
@@ -3556,9 +3853,6 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	m_orig = rows(P)
 	sm     = J(k, k, 0)
 	qidx   = (1, 8, 9, 16, 2, 3, 10, 4, 13)
-	if (args() > 7) {
-		if (bc == 1) qidx = (qidx, 11, 12)
-	}
 	nq     = length(qidx)
 
 	if (pw) {
@@ -3569,7 +3863,7 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	else {
 		bmeans     = boot_means
 		jmeans     = jack_means
-		means_full = mean(Y_data)
+		means_full = _mvg_colmeans(Y_data)
 	}
 
 	// Full-sample point estimates (theta-hat for BCa)
@@ -3632,7 +3926,6 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	rstripe       = J(nq, 2, "")
 	rnames        = ("crr_zc" \ "dbeta" \ "crr" \ "Jbar" \ "Abar" \ "lambda_zc" \
 	                 "lambda" \ "erho2_zc" \ "erho2_cov")
-	if (nq == 11) rnames = rnames \ ("crr_bc" \ "lambda_bc")
 	rstripe[., 2] = rnames
 	cstripe       = J(4, 2, "")
 	cstripe[., 2] = ("estimate" \ "se" \ "ci_lo" \ "ci_hi")
@@ -3656,8 +3949,6 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 //   - the lesson side enters as D-study parameters inside the core:
 //     sigma2_pi_LP = rho_lp * sigma2_pi (per path), lesson-level DCF = 0,
 //     and sigma2_eps from the nu closed form.
-//   - CRR_bc uses the raw (pre-disattenuation) across-object matrix as the
-//     Wishart plug-in with nu = n_P - 1 (varC_sr of 08_orthogonal_crr_rerun.do).
 // Pushes the same results as compute_crr plus the 1x3 mean sampling
 // variances (sv_name) subtracted in the disattenuation.
 void mvgstudy::compute_crr_sr(real scalar nu0, real scalar nu1,
@@ -3668,12 +3959,12 @@ void mvgstudy::compute_crr_sr(real scalar nu0, real scalar nu1,
                                string scalar scnames_str)
 {
 	real rowvector   means
-	real colvector   n0, n1, piv
+	real colvector   n0, n1, piv, oA, oJ, oP, oAJ
 	real matrix      raw, sm
 	real scalar      k, msvA, msvJ, msvP, ai, ji, pvi
 	string matrix    svrstripe, cstripe
 
-	means = mean(Y_data)
+	means = _mvg_colmeans(Y_data)
 	k     = cols(Y_data)
 	ai    = crr_idx[1]
 	ji    = crr_idx[2]
@@ -3693,16 +3984,23 @@ void mvgstudy::compute_crr_sr(real scalar nu0, real scalar nu1,
 		exit(198)
 	}
 
-	// Mean per-object sampling (co)variances (disattenuation corrections)
-	piv  = Y_data[., pvi]
-	msvA = nu0 * mean(1 :/ n0)
-	msvJ = nu1 * mean(1 :/ n1) + nu0 * mean(1 :/ n0)
-	msvP = mean(piv :* (1 :- piv) :/ (n0 + n1))
+	// Mean per-object sampling (co)variances (disattenuation corrections).
+	// v1.6.0 (SPEC_16 §9): each term is averaged over the objects that enter that
+	// element: one outcome's objects for a variance, objects with both outcomes for
+	// the A,J covariance.  On complete data these are the 1.5.2 formulas.
+	oA   = selectindex(Y_data[., ai]  :< .)
+	oJ   = selectindex(Y_data[., ji]  :< .)
+	oP   = selectindex(Y_data[., pvi] :< .)
+	oAJ  = selectindex((Y_data[., ai] :< .) :& (Y_data[., ji] :< .))
+	piv  = Y_data[oP, pvi]
+	msvA = nu0 * mean(1 :/ n0[oA])
+	msvJ = nu1 * mean(1 :/ n1[oJ]) + nu0 * mean(1 :/ n0[oJ])
+	msvP = mean(piv :* (1 :- piv) :/ (n0[oP] + n1[oP]))
 	sm   = J(k, k, 0)
 	sm[ai,  ai]  = msvA
 	sm[ji,  ji]  = msvJ
 	sm[pvi, pvi] = msvP
-	sm[ai,  ji]  = -nu0 * mean(1 :/ n0)
+	sm[ai,  ji]  = (rows(oAJ) ? -nu0 * mean(1 :/ n0[oAJ]) : 0)
 	sm[ji,  ai]  = sm[ai, ji]
 
 	raw = _crr_raw_stack(covcomps, 1)

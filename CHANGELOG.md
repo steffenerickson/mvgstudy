@@ -1,5 +1,67 @@
 # Changelog
 
+## 1.6.0 — 2026-12-01
+
+Method release.  Decisions and evidence: the 1.6 simulation study (listwise CP
+vs TP terms, pairwise rules, CRR; 440 conditions x 2,000 replications).
+
+### Estimation
+- **Unbalanced designs: analogous TP terms replace the CP terms.** The
+  estimator for unbalanced (listwise) data is now Henderson's Method 1, the
+  analogous TP terms of Brennan (2001, Sec. 11.1.2):
+  T(b) = sum_b n_b (ybar_b - ybar)(ybar_b - ybar)',
+  K[b,a] = sum n_ba^2/n_b - sum_a n_a^2/n.
+  Like the centred CP terms of 1.5.2 it is unbiased and invariant to adding a
+  constant, and it equals the SSCP/ANOVA path on balanced data. In simulations
+  it was never meaningfully less precise and reduced the SD of interaction and
+  residual components by up to 65%; it almost never gives negative residual
+  variances. **Results on unbalanced data change** (on the D1-D8 test fixtures
+  typically by 0.01-0.03, up to 0.12 for the lowest-level components, e.g.
+  D3 sigma2(p#i#h) of x2 0.612 -> 0.719). **Balanced results are unchanged.**
+  The rank-deficient harmonic-mean fallback is kept; its warning now names the
+  TP-terms matrix.
+- **New option `missing(listwise|pairwise)`** (default `listwise`, the
+  previous behaviour). Under `pairwise` only rows with every outcome missing are
+  dropped; outcomes observed on identical rows are estimated together (SSCP or
+  TP terms; balance decided per group), and the covariance of two outcomes
+  observed on different rows uses cross-pattern CP terms (Brennan, 2001,
+  Sec. 11.1.3), centred. A rank-deficient cross-pattern system falls back to
+  the listwise estimator on the jointly observed rows; outcomes never observed
+  together give error 2000. On complete data `pairwise` equals `listwise`.
+- New stored results: `r(N)`, `r(npsd)`, `r(missing)`, `r(method)`,
+  `r(n_pair)`, `r(pair_method)` (per-element method codes 0-4) and, under
+  pairwise, `r(df_outcome)`. `r(cp_solved)` keeps its meaning (exact
+  unbalanced solution, no harmonic fallback).
+- A note reports component matrices that are not positive semidefinite (both
+  rules). Under pairwise, notes give each outcome's n and method, every
+  cross-pattern pair, any element not estimable on its rows, and say when all
+  outcomes share one pattern (then pairwise equals listwise).
+- The test hook `c.force_cp_solve()` is renamed `c.force_unbal_solve()` (TP
+  path).
+
+### Bootstrap
+- Replicates are re-estimated with the same `missing()` rule and keep partly
+  missing rows. A replicate is skipped when it needs a fallback estimator that
+  the original estimate did not (1.5.2: a rank-deficient CP system in an
+  unbalanced original). Per-replicate means are taken per outcome over its
+  observed rows. An element that is not estimable in the original data (df <= 0
+  on its rows) is missing in the bootstrap summary, with no SE or interval.
+
+### mvdstudy
+- `current` uses the facet levels of the estimation sample (under pairwise:
+  rows with at least one outcome observed).
+
+### mvcrr
+- **Removed** (deprecated in 1.5.1): the option `biascorrect` and the results
+  `r(crr_bc)`, `r(lambda_bc)`, `r(varC)`; the aliases `r(crr_orth)`,
+  `r(lambda_orth)`, `r(erho2_orth)` (use `r(crr)`, `r(lambda)`,
+  `r(erho2_cov)`). `r(crr_table)` always has 9 rows. `r(var_obj_orth)` and
+  `r(err_orth)` are kept.
+- Under `missing(pairwise)`: Abar, Jbar and mu_pi (and the `pwmeans`
+  versions) use each outcome's observed rows; in single-replication mode each
+  disattenuation term is averaged over the objects that enter that element.
+  Complete data give the 1.5.2 results.
+
 ## 1.5.2 — 2026-12-01
 
 Bug-fix release (issues found while porting the package to Python;

@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 1.5.2  20nov2026}{...}
+{* *! version 1.6.0  01dec2026}{...}
 {viewerjumpto "Syntax" "mvcrr##syntax"}{...}
 {viewerjumpto "Description" "mvcrr##description"}{...}
 {viewerjumpto "Options" "mvcrr##options"}{...}
@@ -10,7 +10,7 @@
 {viewerjumpto "Remarks: single-replication mode" "mvcrr##srmode"}{...}
 {viewerjumpto "Remarks: double counting" "mvcrr##remarks"}{...}
 {viewerjumpto "Remarks: known limitations" "mvcrr##limitations"}{...}
-{viewerjumpto "Remarks: deprecated" "mvcrr##deprecated"}{...}
+{viewerjumpto "Remarks: missing outcomes" "mvcrr##pairwise"}{...}
 {viewerjumpto "Examples" "mvcrr##examples"}{...}
 {viewerjumpto "Stored results" "mvcrr##results"}{...}
 {viewerjumpto "References" "mvcrr##reference"}{...}
@@ -232,8 +232,8 @@ by d(eps), the product of the D-study sizes of all random non-object facets
 {opt n0var(varname)}, {opt n1var(varname)} ({it:single-replication mode only;}
 {it:required there}) name the per-object counts of gold-negative and
 gold-positive utterances.  They are read from exactly the observations
-{cmd:mvgstudy} used (after {it:if}/{it:in} and the exclusion of missing
-outcomes), so the data in memory must be unchanged since {cmd:mvgstudy}: same
+{cmd:mvgstudy} used (after {it:if}/{it:in} and the exclusion of rows with
+missing outcomes under its {cmd:missing()} rule), so the data in memory must be unchanged since {cmd:mvgstudy}: same
 observations in the same order with the same outcome and facet values;
 otherwise {cmd:mvcrr} exits with error 459.  They drive the sampling-error
 disattenuation of the object-level components.
@@ -344,8 +344,8 @@ stored as well (see {help mvcrr##results:Stored results}).  Version 1.5.0
 additionally displayed a Wishart bias-corrected coefficient CRR_bc as the
 lower edge of a "sensitivity bracket" [CRR_bc, CRR]; Simulation 4 v2 showed
 that at realistic signal both edges fall below the truth (CRR_bc by -.15 to
--.27 at 12 objects), so the bracket was withdrawn in 1.5.1 (see
-{help mvcrr##deprecated:Deprecated}).
+-.27 at 12 objects), so the bracket was withdrawn in 1.5.1 and CRR_bc was
+removed in 1.6.0.
 
 
 {marker effects}{...}
@@ -501,28 +501,24 @@ o The second-order terms assume within-effect normality; under skewed
 prevalence the error is about .01 (Simulation 4, skew arm).
 
 
-{marker deprecated}{...}
-{title:Remarks: deprecated}
+{marker pairwise}{...}
+{title:Remarks: missing outcomes}
 
 {pstd}
-{cmd:biascorrect} (undocumented in the syntax diagram; removal planned for
-version 1.6) restores the Wishart-moment bias-corrected coefficient of
-version 1.5.0: CRR_bc subtracts the closed-form plug-in of Var(Chat) from
-Chat^2, Chat = Jbar sigma2_pi + sigma_api + mu_pi sigma_jpi (derivation
-I.8; floored at 0 and capped at V(O)).  The plug-in is exact for balanced
-designs and approximate (with a note) for unbalanced ones.  Simulation 4 v2
-showed the estimator to be uniformly over-conservative at realistic signal
-(-.15 to -.27 at 12 objects, -.05 at 50), so it is no longer part of the
-panel.  With the option, one extra display line appears, {cmd:r(crr_bc)},
-{cmd:r(lambda_bc)}, and {cmd:r(varC)} are returned, and two rows
-({cmd:crr_bc}, {cmd:lambda_bc}) are appended to {cmd:r(crr_table)}; without
-it they are not returned at all.  The option exists so that the regression
-tests against the Simulation 4 reference implementation remain reproducible.
+After {cmd:mvgstudy, missing(pairwise)}, Abar, Jbar and mu_pi are each
+computed over the rows on which that outcome is observed (with {opt pwmeans},
+the within-object means of that outcome, averaged over the objects with at
+least one observation of it).  In single-replication mode each
+disattenuation term is averaged over the objects that enter that element:
+the objects with A observed for Var(A), with J observed for Var(J), with
+prevalence observed for Var(pi), and with both A and J observed for
+Cov(A,J).  On complete data both rules give the earlier results.
 
 {pstd}
-{cmd:r(crr_orth)}, {cmd:r(lambda_orth)}, and {cmd:r(erho2_orth)} are kept
-as aliases of {cmd:r(crr)}, {cmd:r(lambda)}, and {cmd:r(erho2_cov)} for the
-1.5.x releases and will be removed in 1.6.
+Version 1.6.0 removed the deprecated option {cmd:biascorrect} (with
+{cmd:r(crr_bc)}, {cmd:r(lambda_bc)}, {cmd:r(varC)}) and the aliases
+{cmd:r(crr_orth)}, {cmd:r(lambda_orth)}, and {cmd:r(erho2_orth)}; use
+{cmd:r(crr)}, {cmd:r(lambda)}, and {cmd:r(erho2_cov)}.
 
 
 {marker examples}{...}
@@ -619,8 +615,6 @@ for syntax — requires your own one-row-per-object data with count variables):{
 {synopt:{cmd:r(ub)}}1 if object-level DCF fully truncated (CRR_zc is an upper bound){p_end}
 {synopt:{cmd:r(var_obj_zc)}, {cmd:r(var_obj_orth)}}V(O) on the zero-covariance and covariance-inclusive paths{p_end}
 {synopt:{cmd:r(err_zc)}, {cmd:r(err_orth)}}total error (facet error + sigma2_eps/d(eps)) on the two paths{p_end}
-{synopt:{cmd:r(crr_orth)}, {cmd:r(lambda_orth)}, {cmd:r(erho2_orth)}}deprecated aliases of {cmd:r(crr)}, {cmd:r(lambda)}, {cmd:r(erho2_cov)}; removed in 1.6{p_end}
-{synopt:{cmd:r(crr_bc)}, {cmd:r(lambda_bc)}, {cmd:r(varC)}}({cmd:biascorrect} only; deprecated) Wishart bias-corrected CRR and lambda, and the plug-in Var(Chat); {cmd:r(crr_bc)} missing if the plug-in is unavailable{p_end}
 
 {p2col 5 22 26 2: Macros}{p_end}
 {synopt:{cmd:r(object)}}object of measurement{p_end}
@@ -640,8 +634,7 @@ cov_Jpi{p_end}
 zero-covariance and on the covariance-inclusive path (absent if no error effect remains){p_end}
 {synopt:{cmd:r(crr_table)}}({opt bootstrap} only) 9 x 4 bootstrap summary:
 rows crr_zc, dbeta, crr, Jbar, Abar, lambda_zc, lambda, erho2_zc, erho2_cov;
-columns estimate, se, ci_lo, ci_hi (11 x 4 with {cmd:biascorrect}: rows
-crr_bc, lambda_bc appended){p_end}
+columns estimate, se, ci_lo, ci_hi{p_end}
 {synopt:{cmd:r(sampvar)}}(single-replication mode) 1 x 3 mean per-object
 sampling variances subtracted in the disattenuation{p_end}
 

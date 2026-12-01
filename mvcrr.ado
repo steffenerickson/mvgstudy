@@ -1,7 +1,7 @@
 //----------------------------------------------------------------------------//
-*! mvcrr  version 1.5.2  20nov2026
-*! v1.5.2: exact r(d_eps); fix()/nfacet() validation; fix() targets matched by
-*!  facet set.  Requires Stata 19.  History: CHANGELOG.md.
+*! mvcrr  version 1.6.0  01dec2026
+*! v1.6.0: deprecated biascorrect and r(*_orth) aliases removed; means and
+*!  single-replication terms under missing(pairwise).  Requires Stata 19.
 //----------------------------------------------------------------------------//
 
 //----------------------------------------------------------------------------//
@@ -30,10 +30,7 @@ program mvcrr, rclass
 	         Avar(string) Jvar(string) Pvar(string) ///
 	         nu0(string) nu1(string) NUTT(string) SIGMAE(string) ///
 	         N0var(string) N1var(string) RHO_lp(string) ///
-	         PWmeans Bootstrap CI_level(real 95) BIASCorrect]
-	// biascorrect: undocumented, deprecated (removal in 1.6) -- shows and
-	// returns the Wishart bias-corrected CRR_bc / lambda_bc / varC.
-	local bc = ("`biascorrect'" != "")
+	         PWmeans Bootstrap CI_level(real 95)]
 
 	tempname _nv CMP COV ERR SVM CRT _fixed_ns _nf_ns _deps
 	// 25 result slots, in the order of the Mata core's return layout
@@ -440,10 +437,6 @@ program mvcrr, rclass
 		di as text "  Erho2_DCF:`object' (zero-covariance)" _column(50) "= " as result %9.4f scalar(`C_er')
 		di as text "  lambda  = corr(tau, pi)^2 (cov.-inclusive)" _column(50) "= " as result %9.4f scalar(`C_lo')
 		di as text "  Erho2_DCF:`object' (covariance-inclusive)" _column(50) "= " as result %9.4f scalar(`C_ero')
-		if `bc' {
-			di as text "  CRR_bc (deprecated; Wishart bias-corrected)" _column(50) "= " as result %9.4f scalar(`C_crb')
-			di as text "  lambda_bc (deprecated)" _column(50) "= " as result %9.4f scalar(`C_lb')
-		}
 		di as text "  beta (slope of universe score on prevalence)" _column(50) "= " as result %9.4f scalar(`C_beta')
 		di as text "  mu_pi (mean prevalence)" _column(50) "= " as result %9.4f scalar(`C_mp')
 		di as text "  sigma2_eps (realization variance)" _column(50) "= " as result %9.6f scalar(`C_se')
@@ -484,19 +477,10 @@ program mvcrr, rclass
 			di as text "(note: object-level DCF components truncated to zero; lambda_zc = 1 by" ///
 			           " construction and CRR_zc is an upper bound, not an estimate)"
 		}
-		if `bc' & missing(scalar(`C_crb')) {
-			di as text "(note: CRR_bc not available: the Wishart plug-in needs an invertible" ///
-			           " expected-mean-square matrix for the design)"
-		}
 		if !`srmode' & `sig_mode' > 0 & scalar(`C_se') > 0 {
 			di as text "(note: sigmae > 0 assumes the generalization-facet components are" ///
 			           " disattenuated for utterance-sampling error; otherwise this noise" ///
 			           " is counted twice)"
-		}
-		mata: st_local("_crr_isbal", strofreal(c.crr_isbal))
-		if `bc' & "`_crr_isbal'" == "0" {
-			di as text "(note: unbalanced design; CRR_bc uses the balanced-design Wishart" ///
-			           " approximation with the observed expected-mean-square coefficients)"
 		}
 		if `n_obj' < 50 {
 			di as text "{err}Warning:{txt} only `n_obj' objects (fewer than 50). Rank on CRR_zc; read CRR as a"
@@ -511,7 +495,7 @@ program mvcrr, rclass
 		//---//
 		if ("`bootstrap'" != "") {
 			di as text _newline "Running CRR bootstrap (`ci_level'% BCa CIs, B=`=scalar(`_bB')')..."
-			mata c.run_crr_bootstrap(`pw', `sig_mode', `s1', `s2', `s3', `ci_alpha', "`CRT'", `bc')
+			mata c.run_crr_bootstrap(`pw', `sig_mode', `s1', `s2', `s3', `ci_alpha', "`CRT'")
 			di as text "CRR bootstrap complete."
 			di as text ""
 			matlist `CRT', format(%9.4f) ///
@@ -530,23 +514,16 @@ program mvcrr, rclass
 	//---//
 	// v1.5.1: r(crr), r(lambda) are the covariance-inclusive values (CRR,
 	// lambda of the chapter); r(crr_zc), r(lambda_zc) the zero-covariance ones.
-	// r(crr_orth), r(lambda_orth), r(erho2_orth) are deprecated aliases
-	// (removal in 1.6); r(crr_bc), r(lambda_bc), r(varC) only with biascorrect.
+	// v1.6.0: the deprecated aliases r(crr_orth), r(lambda_orth), r(erho2_orth)
+	// and the biascorrect results r(crr_bc), r(lambda_bc), r(varC) were removed.
 	return scalar crr         = scalar(`C_cro')
 	return scalar crr_zc      = scalar(`C_crr')
 	return scalar Abar        = scalar(`C_ab')
 	return scalar Jbar        = scalar(`C_jb')
 	return scalar dbeta       = scalar(`C_db')
 	return scalar beta        = scalar(`C_beta')
-	return scalar crr_orth    = scalar(`C_cro')
 	return scalar lambda      = scalar(`C_lo')
 	return scalar lambda_zc   = scalar(`C_lam')
-	return scalar lambda_orth = scalar(`C_lo')
-	if `bc' {
-		return scalar crr_bc    = scalar(`C_crb')
-		return scalar lambda_bc = scalar(`C_lb')
-		return scalar varC      = scalar(`C_vc')
-	}
 	return scalar erho2       = scalar(`C_er')
 	return scalar erho2_cov   = scalar(`C_ero')
 	if `srmode' {
@@ -558,7 +535,6 @@ program mvcrr, rclass
 		return scalar erho2_dcfpl = scalar(`C_er')
 		if `nl' != 0 return scalar nl = `nl'
 	}
-	return scalar erho2_orth  = scalar(`C_ero')
 	return scalar mupi        = scalar(`C_mp')
 	return scalar sigmae      = scalar(`C_se')
 	return scalar d_eps       = scalar(`_deps')

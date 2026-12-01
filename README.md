@@ -10,7 +10,9 @@ The package ships as a suite of three commands:
 | `mvdstudy` | D-study: projects reliability coefficients (Eρ², Φ) and error/true-score variances over proposed facet sample sizes, with bootstrap CIs propagated from the G-study |
 | `mvcrr` | Projected construct-relevant reliability (CRR) for LLM-classifier measurement designs on any G-study design, with the covariance-inclusive reporting panel (CRR_zc, δ_β, CRR, J̄, Ā) and optional bootstrap BCa CIs |
 
-`mvgstudy` estimates variance and covariance components for multifaceted generalizability (G-study) designs, following Brennan (2001). It supports any combination of crossed and nested facets, univariate and multivariate outcomes, balanced and unbalanced designs, and data with missing outcome values. For balanced designs it uses the SSCP-based method-of-moments estimator derived from a MANOVA decomposition; for unbalanced designs it automatically switches to the exact CP-terms estimator (Brennan, 2001, Sec. 11.1.3).
+`mvgstudy` estimates variance and covariance components for multifaceted generalizability (G-study) designs, following Brennan (2001). It supports any combination of crossed and nested facets, univariate and multivariate outcomes, balanced and unbalanced designs, and data with missing outcome values. For balanced designs it uses the SSCP-based method-of-moments estimator derived from a MANOVA decomposition; for unbalanced designs it automatically switches to the analogous TP-terms estimator (Henderson's Method 1; Brennan, 2001, Sec. 11.1.2). Rows with missing outcomes are dropped listwise by default; `missing(pairwise)` estimates each variance and covariance from the rows where its outcomes are observed.
+
+**1.6.0: method change for unbalanced designs.** Earlier versions used CP terms for unbalanced data. Both are unbiased; the TP terms are more precise (in simulations the SD of interaction and residual components fell by up to 65%). Estimates for unbalanced data therefore change in 1.6.0 (on the package's test designs typically by 0.01-0.03); balanced results are unchanged. See `CHANGELOG.md`.
 
 ## Installation
 
@@ -71,7 +73,7 @@ A Python port of this release, with the same results, is at
 @software{erickson2026mvgstudy,
   author  = {Erickson, Steffen},
   title   = {mvgstudy: Stata commands for multivariate generalizability and decision studies},
-  version = {1.5.2},
+  version = {1.6.0},
   year    = {2026},
   url     = {https://github.com/steffenerickson/mvgstudy}
 }
