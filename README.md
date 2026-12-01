@@ -59,6 +59,12 @@ Full syntax, options, and validated-design tables are in the help files: `help m
 
 See the [package page](https://steffenerickson.github.io/software/mvgstudy/) for a full overview.
 
+## Python
+
+A Python port of this release, with the same results, is at
+[steffenerickson/mvgstudy_python](https://github.com/steffenerickson/mvgstudy_python)
+(`pip install git+https://github.com/steffenerickson/mvgstudy_python`).
+
 ## Citation
 
 ```bibtex
