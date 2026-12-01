@@ -1,5 +1,5 @@
 //----------------------------------------------------------------------------//
-// mvgstudy Mata source  version 1.5.2  20nov2026
+// mvgstudy Mata source  version 1.5.2  01dec2026
 // Compiled into lmvgstudy.mlib by build_mlib.do.  Not installed by the .pkg.
 //----------------------------------------------------------------------------//
 mata
@@ -1617,7 +1617,7 @@ real matrix mvgstudy::errorprojections()
 	real vector 	nums, div, temp2
 	real rowvector	projnum_u
 	string rowvector	nonobj
-	real scalar		trtol
+	real scalar		trtol, errsum
 
 	// uniqueffects is set canonically by relative/absolute_errors_effects
 	colspan = length(uniqueffects)
@@ -1666,8 +1666,11 @@ real matrix mvgstudy::errorprojections()
 				}
 			}
 		}
-		result = nums, colsum(errorvariances:/div), objmeasurevariance, ///
-		         (objmeasurevariance / (objmeasurevariance + colsum(errorvariances:/div)))
+		// v1.5.2 (S37): a missing (non-estimable) component makes the error variance
+		// missing; colsum() would count it as 0
+		errsum = (hasmissing(errorvariances) ? . : colsum(errorvariances:/div))
+		result = nums, errsum, objmeasurevariance, ///
+		         (objmeasurevariance / (objmeasurevariance + errsum))
 		return(result)
 	}
 
@@ -1711,7 +1714,8 @@ real matrix mvgstudy::errorprojections()
 	for (loc=asarray_first(mats); loc!=NULL; loc=asarray_next(mats, loc)) {
 		nums   = extract_bracket_numbers(asarray_key(mats, loc))
 		div    = rowwise_nonzero_product(asarray_contents(mats, loc))
-		temp2  = nums, colsum(errorvariances:/div), objmeasurevariance, (objmeasurevariance / (objmeasurevariance + colsum(errorvariances:/div)))
+		errsum = (hasmissing(errorvariances) ? . : colsum(errorvariances:/div))   // S37
+		temp2  = nums, errsum, objmeasurevariance, (objmeasurevariance / (objmeasurevariance + errsum))
 		result = result \ temp2
 	}
 
@@ -1868,7 +1872,8 @@ real scalar mvgstudy::_kcoef_beta_alpha(string scalar beta, string scalar alpha)
 	info   = panelsetup(g, 1)
 	n_beta = rows(info)
 	nbs    = panelsum(sz[ob], info)               // n_b
-	r      = sz[ob] :/ nbs[g]                     // n_ba / n_b, rows in ob order
+	// v1.5.2 (S39): column subscript, so a single β cell (nbs 1x1) still gives a column
+	r      = sz[ob] :/ nbs[g, 1]                  // n_ba / n_b, rows in ob order
 
 	// S_a = Σ_b n_ba / n_b for each α cell
 	ka = E[ob, acol]
@@ -2331,6 +2336,14 @@ void mvgstudy::run_bootstrap(real scalar       B,
 		}
 	}
 
+	// v1.5.2 (S40): report skipped jackknife reps too
+	if (n_jack_failed > 0) {
+		printf("{text}Note: %g of %g jackknife reps had a rank-deficient CP coefficient matrix and were skipped.\n", n_jack_failed, n_jack_reps)
+		if (n_jack_reps - n_jack_failed < 2) {
+			printf("{err}Warning: fewer than 2 usable jackknife reps — the BCa acceleration is set to 0.{smcl}\n")
+		}
+	}
+
 	// Warn if any reps had rank-deficient K (unbalanced designs only)
 	if (n_boot_failed > 0) {
 		printf("{text}Note: %g of %g bootstrap reps had a rank-deficient CP coefficient matrix and were skipped.\n", n_boot_failed, B)
@@ -2675,9 +2688,11 @@ void mvgstudy::push_boot_r_matrix(string scalar eff_name,
 	emcp_orig = asarray(covcomps, eff_name)
 	boot_mat  = asarray(boot_store, eff_name)
 	jack_mat  = asarray(jack_store, eff_name)
-	// replicates not skipped by run_bootstrap (already reported there)
+	// bootstrap replicates not skipped by run_bootstrap (already reported there);
+	// v1.5.2 (S40): the jackknife denominator is every jackknife rep, as in the
+	// D-study and CRR notes, so skipped reps are counted
 	nb_ok     = sum(asarray(boot_store, "emcp1")[., 1] :< .)
-	nj_ok     = sum(asarray(jack_store, "emcp1")[., 1] :< .)
+	nj_ok     = rows(asarray(jack_store, "emcp1"))
 	minb      = nb_ok
 	minj      = nj_ok
 	bca_nfb_  = 0

@@ -1,10 +1,27 @@
 //----------------------------------------------------------------------------//
-*! mvgstudy  version 1.5.2  20nov2026
+*! mvgstudy  version 1.5.2  01dec2026
 *! v1.5.2: input validation, nested-ID coding, df <= 0 handling, notes, D-study
 *!  and bootstrap fixes.  Requires Stata 19.  History: CHANGELOG.md.
 //----------------------------------------------------------------------------//
 
 program mvgstudy, rclass
+	version 19
+	// v1.5.2 (S38): results object c exists only after a successful run.  Up to
+	// 1.5.1 a run that stopped with an error (e.g. input validation) left an
+	// empty c, and mvdstudy/mvcrr then returned rc 0 with no results.
+	capture mata mata drop c
+	capture noisily _mvgstudy_run `0'
+	if _rc {
+		local rc = _rc
+		capture mata mata drop c
+		capture mata mata drop Y
+		capture mata mata drop Z
+		exit `rc'
+	}
+	return add
+end
+
+program _mvgstudy_run, rclass
 	version 19
 	syntax anything [if] [in] [, Bootstrap REPs(integer 1000) CI_level(integer 95) SEED(string) BOOTunit(string)]
 
@@ -167,6 +184,12 @@ program mvgstudy, rclass
 		// Resolve bootunit: default to first single-facet effect (object of measurement)
 		if ("`bootunit'" == "") {
 			mata st_local("bootunit", tokens(subinstr(subinstr(c.effects[1], "|", " "), "#", " "))[1])
+		}
+		// v1.5.2 (S41): a facet may be named only once
+		local bu_dups : list dups bootunit
+		if "`bu_dups'" != "" {
+			di as error "mvgstudy: bootunit() names a facet more than once: `bootunit'"
+			exit 198
 		}
 		// Validate: every bootunit facet must be a design facet
 		foreach bu_fac of local bootunit {

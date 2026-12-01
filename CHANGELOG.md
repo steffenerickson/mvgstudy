@@ -1,9 +1,9 @@
 # Changelog
 
-## 1.5.2 — 2026-11-20
+## 1.5.2 — 2026-12-01
 
 Bug-fix release (issues found while porting the package to Python;
-`STATA_FIXES.md` S1-S36).  Results change only where an item below says so.
+`STATA_FIXES.md` S1-S41).  Results change only where an item below says so.
 
 ### Estimation
 - **S1** Unbalanced designs: the CP-terms estimator is now invariant to
@@ -32,6 +32,11 @@ Bug-fix release (issues found while porting the package to Python;
   Globally unique child IDs now give the same results as IDs that restart within
   each parent (before, a balanced nested design with unique IDs went through the
   CP path and `current` D-study sizes were total counts).
+- **S39** Unbalanced designs with an effect that has a single cell (e.g. a
+  facet with one level) no longer stop with r(3200) in the CP-terms
+  coefficients.  This also affected every unbalanced bootstrap whose jackknife
+  deletes one of two levels (a 2-level bootunit facet, or a nested bootunit
+  with 2 parent combinations).
 
 ### Input handling
 - **S4** Rows with a missing outcome are excluded before facet levels, the
@@ -45,6 +50,10 @@ Bug-fix release (issues found while porting the package to Python;
 - **S8** `=` is accepted with or without spaces (`x2=p` dropped tokens).
   Duplicate effects (same facet set), a longest term lacking a facet, a facet
   repeated in a term and malformed terms (`i||p`, `p#`, `i|`) exit with r(198).
+- **S38** `mvgstudy` that stops with an error (e.g. r(459) in input
+  validation) leaves no results in memory: `mvdstudy` and `mvcrr` then exit
+  with r(301).  An empty results object was left, and `mvdstudy` returned rc 0
+  with no results.
 - **S9** The Mata class initializes `quiet_`, so the unbalanced-design note
   (now with the count of empty cells), the excluded-rows note and the
   rank-deficient warning are printed; they never were.
@@ -63,6 +72,8 @@ Bug-fix release (issues found while porting the package to Python;
   silently discarded components); a facet repeated in `fix()` and a
   non-numeric value exit with r(198) (also in `mvcrr`, also for `nfacet()`).
 - **S14** The fixed-facet state is restored when `facetnum()` validation fails.
+- **S37** A missing (non-estimable, S2) variance component that enters the
+  error variance makes Error and Rel. missing; it was summed as 0.
 - **S15** The `facetnum()` length error states the number given and expected.
 
 ### mvcrr
@@ -103,6 +114,12 @@ Bug-fix release (issues found while porting the package to Python;
   jackknife deletes one level of each bootunit facet in turn (n_p + n_i
   units), and the acceleration centres the jackknife values within each facet;
   only the first facet was jackknifed.
+- **S40** Jackknife replicates skipped for a rank-deficient CP coefficient
+  matrix are reported in a note (as skipped bootstrap replicates are), with a
+  warning when fewer than 2 remain (acceleration set to 0); the component
+  summary note counts them in its jackknife denominator.
+- **S41** A facet named more than once in `bootunit()` exits with r(198) (it
+  was accepted and resampled wrongly).
 - **S32** When the BCa adjustment is unstable (1 - a(z0 + z) <= 0) the
   percentile interval is reported for that quantity, with a note (bounds could
   come out reversed); `bca_ci()` is now a public method.
