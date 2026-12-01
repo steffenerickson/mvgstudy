@@ -45,7 +45,9 @@ vs TP terms, pairwise rules, CRR; 440 conditions x 2,000 replications).
   the original estimate did not (1.5.2: a rank-deficient CP system in an
   unbalanced original). Per-replicate means are taken per outcome over its
   observed rows. An element that is not estimable in the original data (df <= 0
-  on its rows) is missing in the bootstrap summary, with no SE or interval.
+  on its rows) is missing in the bootstrap summary, with no SE or interval. The D-study
+  and CRR bootstraps (and the replicate-count notes) treat a replicate as valid when it
+  was stored, so such an element no longer invalidates every replicate.
 
 ### mvdstudy
 - `current` uses the facet levels of the estimation sample (under pairwise:

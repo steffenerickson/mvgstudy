@@ -2877,7 +2877,10 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 	// Bootstrap loop: reconstruct covcomps from boot_store each rep
 	ds_trunc_  = 1
 	ds_ntrunc_ = 0
-	boot_check = asarray(boot_store, "emcp1")
+	// v1.6.0: a replicate is valid when it was stored (its means row is set); since 1.6
+	// an element can be missing in every replicate (not estimable in the original under
+	// pairwise), so emcp1[1,1] can no longer serve as the flag
+	boot_check = boot_means
 	for (b = 1; b <= boot_B; b++) {
 		rep_valid = !missing(boot_check[b, 1])
 		if (!rep_valid) continue
@@ -2903,7 +2906,7 @@ void mvgstudy::run_dstudy_bootstrap(real scalar ci_alpha_ds)
 	}
 
 	// Jackknife loop: reconstruct covcomps from jack_store each rep
-	jack_check = asarray(jack_store, "emcp1")
+	jack_check = jack_means
 	for (j_p = 1; j_p <= n_jack_total; j_p++) {
 		rep_valid = !missing(jack_check[j_p, 1])
 		if (!rep_valid) continue
@@ -3040,7 +3043,7 @@ void mvgstudy::push_boot_r_matrix(string scalar eff_name,
 	// bootstrap replicates not skipped by run_bootstrap (already reported there);
 	// v1.5.2 (S40): the jackknife denominator is every jackknife rep, as in the
 	// D-study and CRR notes, so skipped reps are counted
-	nb_ok     = sum(asarray(boot_store, "emcp1")[., 1] :< .)
+	nb_ok     = sum(boot_means[., 1] :< .)      // stored replicates (v1.6.0)
 	nj_ok     = rows(asarray(jack_store, "emcp1"))
 	minb      = nb_ok
 	minj      = nj_ok
@@ -3878,7 +3881,7 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	bs = J(boot_B, nq, .)
 	for (b = 1; b <= boot_B; b++) {
 		mrow = bmeans[b, .]
-		if (missing(asarray(boot_store, "emcp1")[b, 1]) | missing(mrow[1])) continue
+		if (missing(boot_means[b, 1]) | missing(mrow[1])) continue   // stored replicates (v1.6.0)
 		raw = J(0, k, .)
 		for (ei = 1; ei <= m_orig; ei++) {
 			raw = raw \ rowshape(asarray(boot_store, "emcp" + strofreal(ei))[b, .], k)
@@ -3891,7 +3894,7 @@ void mvgstudy::run_crr_bootstrap(real scalar pw, real scalar sig_mode,
 	jk = J(n_jack, nq, .)
 	for (j_p = 1; j_p <= n_jack; j_p++) {
 		mrow = jmeans[j_p, .]
-		if (missing(asarray(jack_store, "emcp1")[j_p, 1]) | missing(mrow[1])) continue
+		if (missing(jack_means[j_p, 1]) | missing(mrow[1])) continue
 		raw = J(0, k, .)
 		for (ei = 1; ei <= m_orig; ei++) {
 			raw = raw \ rowshape(asarray(jack_store, "emcp" + strofreal(ei))[j_p, .], k)
